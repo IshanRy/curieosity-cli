@@ -1,0 +1,81 @@
+"""Adding things to your notes: a file, a folder, a web page or pasted text.
+
+Each one is read (ingest), cut into passages, embedded when an embedding model
+is set up, and stored (store). The same file added twice is recognised by its
+SHA-256 and skipped, so re-running `curie add ~/notes` only adds what is new.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+
+from . import ingest
+
+EMBED_BATCH = 32
+
+
+def _embed(curie, chunks):
+    model = curie.llm.embed_model()
+    if not model:
+        return None, ""
+    vecs = []
+    for i in range(0, len(chunks), EMBED_BATCH):
+        got = curie.llm.embed([t for _, t in chunks[i:i + EMBED_BATCH]])
+        if not got:
+            return None, ""             # keyword search only, for this source
+        vecs += got
+    return vecs, model
+
+
+def source_for_file(curie, path: str, origin: str = "", sha: str = "") -> dict:
+    """The source for this file's contents, reading and embedding it only if no
+    source has these exact bytes yet. -> {status: new|existing|failed, sid, chunks, embedded, error}"""
+    try:
+        sha = sha or ingest.sha_of(path)
+    except OSError as e:
+        return {"status": "failed", "error": str(e)}
+    have = curie.store.source_by_sha(sha)
+    if have:
+        return {"status": "existing", "sid": have["id"]}
+    try:
+        chunks = ingest.read_file(path)
+    except ingest.IngestError as e:
+        return {"status": "failed", "error": str(e)}
+    except Exception as e:  # noqa: BLE001 — a corrupt file must not stop a folder
+        return {"status": "failed", "error": f"couldn't read it ({type(e).__name__})"}
+    vecs, model = _embed(curie, chunks)
+    sid = curie.store.add_source(os.path.basename(path), origin or os.path.abspath(path), sha, "",
+                                 chunks, vecs, model)
+    return {"status": "new", "sid": sid, "chunks": len(chunks), "embedded": bool(vecs)}
+
+
+def add_file(curie, path: str, subject: str = "") -> dict:
+    """-> {status: added|skipped|failed, name, chunks, embedded, error}"""
+    name = os.path.basename(path)
+    try:
+        sha = ingest.sha_of(path)
+    except OSError as e:
+        return {"status": "failed", "name": name, "error": str(e)}
+    if curie.store.source_by_sha(sha):
+        return {"status": "skipped", "name": name, "error": "already added"}
+    try:
+        chunks = ingest.read_file(path)
+    except ingest.IngestError as e:
+        return {"status": "failed", "name": name, "error": str(e)}
+    except Exception as e:  # noqa: BLE001 — a corrupt file must not stop a folder
+        return {"status": "failed", "name": name, "error": f"couldn't read it ({type(e).__name__})"}
+    vecs, model = _embed(curie, chunks)
+    curie.store.add_source(name, os.path.abspath(path), sha, subject, chunks, vecs, model)
+    return {"status": "added", "name": name, "chunks": len(chunks), "embedded": bool(vecs)}
+
+
+def add_text(curie, name: str, text: str, origin: str = "pasted", subject: str = "") -> dict:
+    sha = hashlib.sha256((origin + "\n" + text).encode("utf-8", "replace")).hexdigest()
+    if curie.store.source_by_sha(sha):
+        return {"status": "skipped", "name": name, "error": "already added"}
+    chunks = ingest.chunk([("", ingest.html_to_text(text) if "<" in text[:200] else text)])
+    if not chunks:
+        return {"status": "failed", "name": name, "error": "no readable text"}
+    vecs, model = _embed(curie, chunks)
+    curie.store.add_source(name, origin, sha, subject, chunks, vecs, model)
+    return {"status": "added", "name": name, "chunks": len(chunks), "embedded": bool(vecs)}

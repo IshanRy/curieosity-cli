@@ -1,0 +1,421 @@
+"""Calling a model: local or with your own keys, one provider after another.
+
+Every provider is spoken to the same way — OpenAI-compatible chat completions —
+except Ollama, which gets its native /api/chat. That is on purpose: Ollama's
+OpenAI endpoint cannot set the context window, and its default (a few thousand
+tokens) is smaller than the tutor's system prompt. Through the compatible
+endpoint the start of the prompt would be cut off SILENTLY and the model would
+answer without its instructions. The native API takes `num_ctx`.
+
+A call walks the provider chain in order. Anything that says "not now" — the
+server is not running, a 429, a 5xx, a timeout — moves on to the next provider;
+a 400 is retried once without the optional extras (JSON mode, reasoning
+switches) before giving up on that provider, because small local servers reject
+parameters they do not know.
+
+Every call is logged to `trace` (agent, provider, model, tokens in/out, time),
+which `curie --debug` prints, the CLI's version of the web app's debug mode.
+"""
+from __future__ import annotations
+
+import os
+import re
+import time
+from typing import Optional
+
+import httpx
+
+from . import config
+from .jsonfix import _coerce_json, _strip_reasoning
+
+try:                                   # real token counts when tiktoken is installed
+    import tokens as _tok
+except Exception:  # noqa: BLE001
+    _tok = None
+
+# Models that narrate their thinking. Their working must never reach a student.
+_REASONING_HINTS = ("qwen", "gpt-oss", "deepseek-r1", "magistral", "gemma", "o1", "o3")
+
+
+class NoModel(RuntimeError):
+    """No provider in the chain could answer."""
+
+
+def _count(msgs) -> int:
+    if _tok is not None:
+        try:
+            return _tok.messages(msgs)
+        except Exception:  # noqa: BLE001
+            pass
+    return sum(len(str(m.get("content", ""))) for m in msgs) // 4
+
+
+class LLM:
+    def __init__(self, cfg: Optional[dict] = None, *, timeout: float = 180.0):
+        self.cfg = cfg if cfg is not None else config.load()
+        self.chain = [p for p in self.cfg.get("providers") or [] if p.get("enabled", True)]
+        self.timeout = timeout
+        self.trace: list = []           # one dict per call, for --debug
+        self._no_extras: set = set()    # (provider, model) that rejected optional params
+        self._down: dict = {}           # provider name -> time it may be retried
+        self.on_event = None            # callback for live events (the CLI's step view)
+
+    # ── chat ────────────────────────────────────────────────────────────────
+    def text(self, agent: str, tier: str, messages: list, *, max_tokens: int = 900,
+             temperature: float = 0.2) -> str:
+        return self._call(agent, tier, messages, json_mode=False,
+                          max_tokens=max_tokens, temperature=temperature)
+
+    def json(self, agent: str, tier: str, messages: list, *, max_tokens: int = 900,
+             temperature: float = 0.2) -> Optional[dict]:
+        """A JSON object from the model, repaired if need be; None if unreadable."""
+        raw = self._call(agent, tier, messages, json_mode=True,
+                         max_tokens=max_tokens, temperature=temperature)
+        obj = _coerce_json(raw)
+        if obj is None and self.trace:
+            self.trace[-1]["parse"] = "unreadable JSON"
+        return obj
+
+    def _call(self, agent, tier, messages, *, json_mode, max_tokens, temperature) -> str:
+        if not self.chain:
+            raise NoModel("No model is set up. Run `curie setup` first.")
+        errors = []
+        for p in self.chain:
+            name = p.get("name", "?")
+            if self._down.get(name, 0) > time.time():
+                left = int(self._down[name] - time.time())
+                errors.append(f"{name}: paused {left}s after an earlier failure")
+                self.emit(kind="skip", agent=agent, provider=name,
+                          reason=f"paused for {left}s more after an earlier failure")
+                continue
+            model = p.get(tier) or p.get("large") or p.get("small")
+            if not model:
+                continue
+            t0 = time.time()
+            rec = {"agent": agent, "provider": name, "model": model, "tier": tier,
+                   "in_tokens": _count(messages), "messages": messages}
+            self.emit(kind="start", agent=agent, provider=name, model=model, in_tokens=rec["in_tokens"])
+            out = usage = None
+            for attempt in range(MAX_RATE_RETRIES + 1):
+                try:
+                    out, usage = self._once(p, model, messages, json_mode, max_tokens, temperature)
+                    break
+                except _Skip as e:
+                    # A short rate-limit wait is cheaper than failing the turn: wait it
+                    # out, visibly, and try the same call again. A prompt bigger than the
+                    # model's whole per-minute allowance can never fit, so never wait for that.
+                    if (e.wait and e.wait <= MAX_RATE_WAIT and not e.never_fits
+                            and attempt < MAX_RATE_RETRIES):
+                        self._wait(agent, name, e)
+                        continue
+                    rec.update(ms=int((time.time() - t0) * 1000), error=str(e), detail=e.detail)
+                    self.trace.append(rec)
+                    self.emit(kind="error", agent=agent, provider=name, model=model,
+                              ms=rec["ms"], error=str(e), detail=e.detail)
+                    errors.append(f"{name}: {e}" + (f" ({e.detail})" if e.detail else ""))
+                    if e.cool:
+                        self._down[name] = time.time() + e.cool
+                    break
+            if out is None and usage is None:
+                continue
+            out = _strip_reasoning(out or "").strip()
+            rec.update(ms=int((time.time() - t0) * 1000), output=out,
+                       out_tokens=(usage or {}).get("completion_tokens")
+                       or (_tok.count(out) if _tok else len(out) // 4),
+                       billed_in=(usage or {}).get("prompt_tokens"),
+                       limits=(usage or {}).get("_limits"))
+            self.trace.append(rec)
+            self.emit(kind="done", agent=agent, provider=name, model=model, ms=rec["ms"],
+                      in_tokens=rec.get("billed_in") or rec["in_tokens"], out_tokens=rec["out_tokens"],
+                      limits=rec.get("limits"))
+            if _tok is not None and rec.get("billed_in"):
+                _tok.learn(model, messages, rec["billed_in"])
+            return out
+        raise NoModel("Every model failed — " + "; ".join(errors[-4:]))
+
+    # ── telling the CLI what is happening, as it happens ────────────────────
+    def emit(self, **ev):
+        """Send a live event to whoever is watching (the CLI's step view). Never raises."""
+        cb = getattr(self, "on_event", None)
+        if cb:
+            ev.setdefault("t", time.time())
+            try:
+                cb(ev)
+            except Exception:  # noqa: BLE001 — a display bug must never break a turn
+                pass
+
+    def _wait(self, agent, provider, e):
+        end = time.time() + e.wait
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                break
+            self.emit(kind="wait", agent=agent, provider=provider, seconds=int(left + 0.99),
+                      reason=str(e), detail=e.detail)
+            time.sleep(min(1.0, left))
+        self.emit(kind="retry", agent=agent, provider=provider)
+
+    def _once(self, p, model, messages, json_mode, max_tokens, temperature):
+        """One request to one provider. Retries once without extras on a 400."""
+        extras = (p.get("name"), model) not in self._no_extras
+        for attempt in (0, 1):
+            try:
+                if p.get("kind") == "ollama":
+                    return self._ollama(p, model, messages, json_mode, max_tokens,
+                                        temperature, extras)
+                return self._openai(p, model, messages, json_mode, max_tokens, temperature, extras)
+            except httpx.HTTPStatusError as e:
+                code = e.response.status_code
+                if code == 400 and extras and attempt == 0:
+                    self._no_extras.add((p.get("name"), model))
+                    extras = False
+                    continue
+                if code == 429:
+                    raise _rate_limited(e.response)
+                if code in (401, 403):
+                    raise _Skip(f"key refused ({code})", cool=3600)
+                if code == 404:
+                    raise _Skip(f"model {model!r} not found ({code})")
+                raise _Skip(f"HTTP {code}: {e.response.text[:160]}", cool=10 if code >= 500 else 0)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                raise _Skip("not reachable — is it running?", cool=60)
+            except httpx.TimeoutException:
+                raise _Skip("timed out", cool=0)
+        raise _Skip("rejected the request")
+
+    def _openai(self, p, model, messages, json_mode, max_tokens, temperature, extras):
+        body = {"model": model, "messages": messages, "max_tokens": max_tokens,
+                "temperature": temperature}
+        if extras:
+            if json_mode:
+                body["response_format"] = {"type": "json_object"}
+            if "groq.com" in p.get("base_url", "") and any(h in model for h in _REASONING_HINTS):
+                if "gpt-oss" in model:
+                    body["include_reasoning"] = False
+                else:
+                    body["reasoning_format"] = "hidden"
+        headers = {"Content-Type": "application/json"}
+        key = config.key_for(p)
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        r = httpx.post(p["base_url"].rstrip("/") + "/chat/completions", json=body,
+                       headers=headers, timeout=self.timeout)
+        r.raise_for_status()
+        data = r.json()
+        choice = (data.get("choices") or [{}])[0]
+        usage = dict(data.get("usage") or {})
+        usage["_limits"] = _limits_from(r.headers)
+        return (choice.get("message") or {}).get("content") or "", usage
+
+    def _ollama(self, p, model, messages, json_mode, max_tokens, temperature, extras):
+        body = {"model": model, "messages": messages, "stream": False,
+                "options": {"num_ctx": int(p.get("num_ctx") or 16384),
+                            "temperature": temperature, "num_predict": max_tokens}}
+        if extras:
+            if json_mode:
+                body["format"] = "json"
+            if any(h in model for h in _REASONING_HINTS):
+                # gpt-oss cannot switch thinking off, only down; the rest can.
+                body["think"] = "low" if "gpt-oss" in model else False
+        r = httpx.post(p["base_url"].rstrip("/") + "/api/chat", json=body, timeout=self.timeout)
+        r.raise_for_status()
+        data = r.json()
+        usage = {"prompt_tokens": data.get("prompt_eval_count"),
+                 "completion_tokens": data.get("eval_count")}
+        return (data.get("message") or {}).get("content") or "", usage
+
+    # ── embeddings ──────────────────────────────────────────────────────────
+    # Stored vectors are tagged with embed_model(), and search only compares
+    # vectors with the same tag, so switching embedder never mixes two spaces:
+    # passages embedded by the old one just stop counting until re-embedded.
+    def _embedder(self) -> dict:
+        e = self.cfg.get("embedder") or {}
+        e = dict(e) if isinstance(e, dict) else {"kind": str(e)}
+        if os.environ.get("CURIE_EMBEDDER"):          # local | provider | none (tests use this)
+            e["kind"] = os.environ["CURIE_EMBEDDER"]
+        return e
+
+    def local_embed_status(self) -> str:
+        """'ok', or why the local embedder can't run, for doctor and add."""
+        import importlib.util
+        if importlib.util.find_spec("fastembed") is None:
+            return "fastembed isn't installed in this Python"
+        if importlib.util.find_spec("onnxruntime") is None:
+            return "fastembed is installed but onnxruntime (what runs the model) isn't"
+        return "ok"
+
+    def embed_model(self) -> str:
+        """The tag of the embedder in use (`local/<model>` or `provider/model`), or ""."""
+        e = self._embedder()
+        kind = e.get("kind") or "local"
+        if kind == "none":
+            return ""
+        if kind == "local":
+            if self.local_embed_status() == "ok":
+                return "local/" + str(e.get("model") or config.LOCAL_EMBED_MODEL).split("/")[-1]
+            # not installed: fall through to a provider's embeddings, if any
+        for p in self.chain:
+            if p.get("embed"):
+                return f"{p.get('name')}/{p['embed']}"
+        return ""
+
+    def _local_model(self):
+        if getattr(self, "_fastembed", None) is None:
+            from fastembed import TextEmbedding
+            name = str(self._embedder().get("model") or config.LOCAL_EMBED_MODEL)
+            os.makedirs(config.MODELS_DIR, exist_ok=True)
+            self._fastembed = TextEmbedding(model_name=name, cache_dir=config.MODELS_DIR)
+        return self._fastembed
+
+    def embed(self, texts: list, query: bool = False) -> Optional[list]:
+        """One vector per text from the embedder in use. None when there is none,
+        or it failed — search then runs on keywords alone. `query` marks a search
+        question rather than a passage (BGE embeds the two slightly differently)."""
+        tag = self.embed_model()
+        if not tag:
+            return None
+        if tag.startswith("local/"):
+            t0 = time.time()
+            try:
+                m = self._local_model()
+                vecs = list(m.query_embed(list(texts)) if query else m.embed(list(texts)))
+                return [[float(x) for x in v] for v in vecs]
+            except Exception as e:  # noqa: BLE001
+                self.trace.append({"agent": "embed", "provider": "local", "model": tag[6:],
+                                   "error": str(e)[:200], "ms": int((time.time() - t0) * 1000)})
+                return None
+        for p in self.chain:
+            m = p.get("embed")
+            if not m or self._down.get(p.get("name"), 0) > time.time():
+                continue
+            try:
+                if p.get("kind") == "ollama":
+                    r = httpx.post(p["base_url"].rstrip("/") + "/api/embed",
+                                   json={"model": m, "input": texts}, timeout=self.timeout)
+                    r.raise_for_status()
+                    return r.json().get("embeddings")
+                headers = {"Content-Type": "application/json"}
+                key = config.key_for(p)
+                if key:
+                    headers["Authorization"] = f"Bearer {key}"
+                r = httpx.post(p["base_url"].rstrip("/") + "/embeddings",
+                               json={"model": m, "input": texts}, headers=headers,
+                               timeout=self.timeout)
+                r.raise_for_status()
+                return [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
+            except Exception as e:  # noqa: BLE001
+                self.trace.append({"agent": "embed", "provider": p.get("name"), "model": m,
+                                   "error": str(e)[:200], "ms": 0})
+                continue
+        return None
+
+    # ── health ──────────────────────────────────────────────────────────────
+    def ping(self, p: dict) -> str:
+        """'ok' or why not, for `curie doctor` and setup."""
+        try:
+            if p.get("kind") == "ollama":
+                r = httpx.get(p["base_url"].rstrip("/") + "/api/tags", timeout=5)
+                r.raise_for_status()
+                have = {m.get("name") for m in r.json().get("models", [])}
+                have |= {n.split(":")[0] for n in have if n.endswith(":latest")}
+                missing = [m for m in {p.get("small"), p.get("large"), p.get("embed")}
+                           if m and m not in have]
+                return "ok" if not missing else "running, but not pulled: " + ", ".join(
+                    sorted(missing)) + "  (ollama pull <name>)"
+            headers = {}
+            key = config.key_for(p)
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            elif p.get("key_env"):
+                return f"no key (set {p['key_env']} or run `curie setup`)"
+            r = httpx.get(p["base_url"].rstrip("/") + "/models", headers=headers, timeout=8)
+            if r.status_code in (401, 403):
+                return f"key refused ({r.status_code})"
+            r.raise_for_status()
+            return "ok"
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            return "not reachable — is it running?"
+        except Exception as e:  # noqa: BLE001
+            return f"error: {str(e)[:120]}"
+
+
+class _Skip(Exception):
+    def __init__(self, msg, cool=0, wait=0.0, detail="", never_fits=False):
+        super().__init__(msg)
+        self.cool = cool              # seconds to leave this provider alone afterwards
+        self.wait = wait              # seconds the provider asked us to wait (rate limits)
+        self.detail = detail          # the provider's own explanation, shortened
+        self.never_fits = never_fits  # the request is bigger than the whole allowance
+
+
+# Rate limits: wait out anything up to MAX_RATE_WAIT seconds (with a visible
+# countdown), at most MAX_RATE_RETRIES times per call; longer waits fail the call.
+MAX_RATE_WAIT = 60
+MAX_RATE_RETRIES = 2
+
+_GROQ_LIMIT = re.compile(r"on (tokens|requests) per (minute|day)[^:]*:\s*Limit (\d+), Used (\d+), Requested (\d+)",
+                         re.I)
+_TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)(ms|s)", re.I)
+
+
+def _duration(s) -> float:
+    """'7.66s', '1m2.5s', '450ms', '2' -> seconds."""
+    s = str(s or "").strip()
+    if not s:
+        return 0.0
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    m = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)(ms|s))?", s)
+    if not m:
+        return 0.0
+    h, mi, num, unit = m.groups()
+    secs = int(h or 0) * 3600 + int(mi or 0) * 60
+    if num:
+        secs += float(num) / (1000 if unit == "ms" else 1)
+    return secs
+
+
+def _limits_from(headers) -> dict:
+    """The provider's rate-limit headers (Groq and OpenAI send these), or {}."""
+    out = {}
+    for key, name in (("x-ratelimit-limit-tokens", "tpm_limit"),
+                      ("x-ratelimit-remaining-tokens", "tpm_left"),
+                      ("x-ratelimit-limit-requests", "rpd_limit"),
+                      ("x-ratelimit-remaining-requests", "rpd_left")):
+        v = headers.get(key)
+        if v is not None:
+            try:
+                out[name] = int(float(v))
+            except ValueError:
+                pass
+    if headers.get("x-ratelimit-reset-tokens"):
+        out["tpm_reset"] = _duration(headers.get("x-ratelimit-reset-tokens"))
+    return out
+
+
+def _rate_limited(resp) -> "_Skip":
+    """Turn a 429 into a readable reason: which limit, how long to wait, and
+    whether this request could ever fit."""
+    try:
+        msg = str((resp.json().get("error") or {}).get("message") or "")
+    except Exception:  # noqa: BLE001
+        msg = resp.text or ""
+    wait = _duration(resp.headers.get("retry-after"))
+    m = _TRY_AGAIN.search(msg)
+    if m and not wait:
+        wait = int(m.group(1) or 0) * 60 + float(m.group(2)) / (1000 if m.group(3) == "ms" else 1)
+    g = _GROQ_LIMIT.search(msg)
+    if g:
+        what, per, limit, used, asked = g.group(1).lower(), g.group(2).lower(), *map(int, g.groups()[2:])
+        unit = "tokens" if what == "tokens" else "requests"
+        if what == "tokens" and asked > limit:
+            return _Skip(f"too big for this model: it asks for {asked:,} {unit} but the limit is "
+                         f"{limit:,} per {per}", cool=0, never_fits=True,
+                         detail="use a model with a bigger limit, or a paid tier")
+        return _Skip(f"rate limited: {unit} per {per} ({used:,} of {limit:,} used, this needs {asked:,})",
+                     cool=int(wait) + 1 if wait else 30, wait=wait,
+                     detail=("daily allowance — try again tomorrow, or another model" if per == "day" else ""))
+    return _Skip("rate limited" + (f" (wait {wait:.0f}s)" if wait else ""),
+                 cool=int(wait) + 1 if wait else 30, wait=wait, detail=msg[:160])

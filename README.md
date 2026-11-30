@@ -1,0 +1,146 @@
+# Curie CLI
+
+Curie, the study tutor, in your terminal. It reads your notes, answers from them (and says when they don't cover something), checks its own answers, remembers what you get wrong, and plans your revision around it. Your notes, your API keys, everything stored on your machine. No account.
+
+The study tutor running on your own machine: your notes, your own API keys (or local models), no account.
+
+```bash
+pip install -r requirements-cli.txt
+pip install fastembed                 # the local embedder (search by meaning); optional but recommended
+export GROQ_API_KEY=...               # or GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY
+python curie.py setup --provider groq
+python curie.py new "Chem paper 2"    # makes ~/Curie/Chem paper 2/ and opens it in Finder
+#   ...drop your notes into that folder (pdf, docx, pptx, txt, md, html)...
+python curie.py chat
+```
+
+## Notebooks
+
+Like sessions in the web app. Each notebook is a folder in `~/Curie` (or `$CURIE_NOTEBOOKS`):
+
+```
+~/Curie/Chem paper 2/             your files: drop them in with Finder, or `curie add <file>`
+~/Curie/Chem paper 2/generated/   what Curie makes: every quiz, saved as Markdown
+```
+
+Curie reads the open notebook's folder before every command, and before every message in `chat`, so you can add, change or delete files whenever you like and it keeps up. Unchanged files are skipped, and a file it has already read in another notebook is linked instead of being read again. Searching, chatting and quizzes only use the open notebook's files. Your gaps are shared by all notebooks, because they're about you.
+
+With no notebook yet, the first command that needs one makes one for you, named after today's date. Folders you make by hand inside `~/Curie` count as notebooks too.
+
+## Studying: plans, the diagnostic, flashcards, gaps
+
+These are the web app's study features, working on the open notebook.
+
+**Study plan.** `curie plan` reads what the notebook's notes teach (one small-model call, cached until the files change), weighs each topic by how you've done on it in quizzes, and lays out a schedule. Weak topics get more time, come first, and come back for review. With no quiz history yet every topic gets an equal share. The scheduling itself is plain arithmetic in `backend/study_plan.py`, the same planner the web app uses. One optional small-model call adds a one-line "do this" note per topic and an opening lesson.
+
+```bash
+curie plan                          # show it (builds one the first time)
+curie plan new --days 21 --minutes 45
+curie plan new --exam 2027-05-20    # squeeze it into the days left; last day is a mock (needs the diagnostic)
+curie plan today                    # what's on today, plus anything overdue, and the command for each
+curie plan done 1                   # tick a block off (or: done all)
+curie plan drop "Active transport"  # take a topic out for good
+```
+
+It's saved in the notebook as `generated/Study plan.md`, with ticks for what's done.
+
+**Diagnostic.** `curie diagnostic` asks one question on each topic the notes teach, then rebuilds the plan around the results. An exam plan needs this first, as on the web app.
+
+**Flashcards.** `curie flashcards [topic] [-n 10]` writes cards from your notes and runs through them: Enter flips, `y`/`n` for whether you knew it, and the ones you didn't come round once more. They're saved as Markdown and as a `.tsv` you can import into Anki.
+
+**Gaps.** A wrong quiz answer is no longer filed as "Picked X for: …". The small model names the belief behind it and how it led you there. A gap is matched against every gap on file, by meaning and by wording, so the same mistake from three questions is one gap counted three times. A gap you'd closed that comes back is re-opened. A right answer only counts toward closing a gap once the small model confirms it's really about that gap. `curie gaps` shows each one's **hold**: full until you first get it right, then fading by half every half-life (1 day, doubling with each right answer).
+
+**Re-teaching.** `curie fix [id]` takes a gap (your strongest, if you don't say) and teaches it in one style: the full mechanism, an analogy, or the simplest version. Then it checks you with a question built only from that explanation. Get it wrong and it switches style, never repeating one that failed. After three it stops and asks where it's losing you. Set `"explain_style": "analogy" | "technical" | "simple"` in `~/.curie/config.json` to choose where it starts.
+
+**Review and next.** `curie review` groups today's mistakes into the few things behind them, with a fix for each, saved as `generated/Review <date>.md` (`--days 7` for the week). `curie next` says what to do now: today's plan block, your strongest gap, or the diagnostic.
+
+All of these also work inside `chat` as `/plan`, `/diagnostic`, `/flashcards`, `/fix`, `/review` and `/next`, with the same options.
+
+## Search by meaning: the local embedder
+
+Curie turns each passage into a vector on your machine with [fastembed](https://github.com/qdrant/fastembed) running BGE-small (`BAAI/bge-small-en-v1.5`, about 67 MB, downloaded once into `~/.curie/models`). It uses ONNX, so no PyTorch and no Ollama, and runs natively on Apple Silicon. Nothing about your notes leaves the computer for this.
+
+Without fastembed installed, Curie uses your provider's embeddings if it has them, or keyword search alone. To choose explicitly, set `"embedder": {"kind": "local" | "provider" | "none"}` in `~/.curie/config.json`. Passages embedded before you switch are re-embedded the next time their notebook is opened.
+
+## Your own keys
+
+```bash
+export GROQ_API_KEY=...        # or GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY
+python curie.py setup --provider groq
+python curie.py setup --provider gemini --add   # a second provider, tried if the first fails
+```
+
+Keys set in the environment are never written to disk. A key typed into `setup` is stored in `~/.curie/config.json`, which only your user can read.
+
+## Local models instead (Ollama)
+
+```bash
+ollama pull gpt-oss:20b        # the tutor and quizzes (~14 GB; needs ~16 GB of RAM or VRAM)
+ollama pull qwen3:4b           # routing and checking
+python curie.py setup          # choose 1, then ollama
+python curie.py doctor         # checks every model is pulled, and the context window
+```
+
+The tutor's instructions alone are about 5,000 tokens, and small models follow long instructions badly, so expect noticeably worse replies than from a provider's large model.
+
+## Web search (optional)
+
+Firecrawl, in one of two ways:
+
+- **Hosted:** your own `FIRECRAWL_API_KEY`, with the address `https://api.firecrawl.dev`.
+- **Self-hosted:** run your own instance (`docker compose up` from the Firecrawl repo) and give `setup` its address, such as `http://localhost:3002`. No key is needed.
+
+Pages you add from the web are saved into the open notebook as Markdown files, like anything else in it.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `setup` | Pick your own keys or local models |
+| `doctor` | Check models, notebook, embedder, web, and prompt size against the context window |
+| `new "name"` | Make a notebook and open its folder (`--no-finder` to skip that) |
+| `notebooks` | List notebooks; `›` marks the open one |
+| `open "name"` | Switch notebook (the start of its name is enough) |
+| `folder` | Show the open notebook's folder in Finder |
+| `add <files/folders>` | Copy files into the open notebook |
+| `sources` | What's in the open notebook, and what Curie couldn't read |
+| `search "q"` | See which passages a question would use |
+| `ask "q"` | One question, one checked answer |
+| `chat` | A conversation. Inside it: `/quiz [topic]`, `/gaps`, `/web q`, `/sources`, `/new`, `/debug`, `/exit` |
+| `quiz [topic] [-n 5]` | A multiple-choice quiz, saved to `generated/` when you finish or stop |
+| `plan [show\|new\|today\|done n\|drop topic]` | The notebook's study plan (`--exam`, `--days`, `--minutes`) |
+| `diagnostic` | One question per topic, then the plan is rebuilt around the results |
+| `flashcards [topic] [-n 10]` | Flashcards, reviewed here, saved as `.md` and Anki `.tsv` |
+| `fix [id]` | Re-teach a gap: explain, check, switch style if it didn't land |
+| `review [--days N]` | Today's mistakes grouped into what's behind them, with fixes |
+| `next` | What to do now |
+| `gaps [--all] [--resolve ID]` | Your misconceptions, with how strongly each still has you |
+| `web "q" [--add N]` | Search the web; `--add N` saves the top N pages into the notebook |
+
+## Seeing what's happening
+
+Every message shows its steps live, one line each, as they happen:
+
+```
+  ✓ route     groq · openai/gpt-oss-20b    2,061 → 38 tok   0.8s   7,100/8,000 tok/min left
+  ✓ find      3 passages from 2 files · keywords + meaning   40ms
+  ⏳ write     groq · openai/gpt-oss-120b   rate limit: waiting 12s — tokens per minute (7,900 of 8,000 used, this needs 5,100)
+  ✓ check     groq · openai/gpt-oss-20b    864 → 20 tok   0.4s   2,100/8,000 tok/min left
+  3 model calls · 8,143 tokens in · 60 out · 14.2s
+```
+
+**route** decides what kind of message it is, **find** searches the notebook (no model), **write** is the tutor's answer, **check** is the reviewer, **remember** looks for a misconception (only when you state something). `tok/min left` is your provider's own count of your per-minute allowance, when it reports one (Groq and OpenAI do).
+
+Rate limits: a wait of up to a minute is sat out with a countdown and the call retried. A daily limit, or a prompt bigger than the model's whole per-minute allowance, fails at once with that reason, because waiting can't fix it.
+
+`--quiet` hides the steps; in `chat`, `/steps` toggles them. `--debug` adds the full trace afterwards.
+
+Curie's own data is in `~/.curie/` (or `$CURIE_HOME`). The code is in `backend/curie_core/`; see its `__init__.py` for the map.
+
+## Tests
+
+```bash
+python backend/test_curie_core.py
+```
+
+Runs everything against a fake model on your machine: no key, no network, never touches your real `~/Curie` or `~/.curie`. It checks the plumbing (that every command works and stores what it should). It can't tell you whether a prompt got *better*: for that, try the same few questions before and after the change.

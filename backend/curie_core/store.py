@@ -1,0 +1,397 @@
+"""Everything Curie remembers, in one SQLite file on this machine (~/.curie/curie.db).
+
+The web app keeps the same things in Supabase, encrypted per user. Locally there
+is one user and the file never leaves the disk, so it is plain SQLite with
+owner-only permissions — readable with any SQLite tool, which is the point:
+your notes and your record of what you got wrong are yours to inspect.
+
+Tables
+  sources         one row per file or web page you added
+  chunks          the passages a source was cut into, with an embedding if any
+  chunks_fts      full-text index over chunks (SQLite FTS5, ranked by BM25)
+  sessions        a conversation
+  messages        its turns, with which passages each reply was written from
+  misconceptions  wrong beliefs you stated or showed, open until you prove otherwise
+  quizzes         a generated quiz, its items and score
+  attempts        each answer you gave, right or wrong
+  plans           a notebook's study plan (study_plan.py's payload), and what's done
+  cache           model answers worth keeping (the syllabus of a set of notes)
+  notebooks       a folder in ~/Curie you study from (see notebooks.py)
+  notebook_files  which file in that folder is which source
+
+A source is stored once however many notebooks it is in: dropping the same PDF
+into two folders links one set of passages twice, rather than reading and
+embedding it twice. With a notebook open (store.notebook_id), every search and
+listing only sees that notebook's files. Misconceptions stay global: they are
+about you, not about one folder.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import stat
+import threading
+import time
+from typing import Optional
+
+from . import config
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sources (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, origin TEXT, sha TEXT UNIQUE,
+  subject TEXT DEFAULT '', chars INTEGER DEFAULT 0, added_at REAL);
+CREATE TABLE IF NOT EXISTS chunks (
+  id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  ord INTEGER, page TEXT DEFAULT '', text TEXT NOT NULL, embedding TEXT, embed_model TEXT DEFAULT '');
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='chunks', content_rowid='id');
+CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+  INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END;
+CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+CREATE TABLE IF NOT EXISTS sessions (
+  id INTEGER PRIMARY KEY, title TEXT DEFAULT '', created_at REAL, updated_at REAL);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY, session_id INTEGER REFERENCES sessions(id) ON DELETE CASCADE,
+  role TEXT, content TEXT, meta TEXT DEFAULT '{}', created_at REAL);
+CREATE TABLE IF NOT EXISTS misconceptions (
+  id INTEGER PRIMARY KEY, description TEXT NOT NULL, correction TEXT DEFAULT '',
+  topic TEXT DEFAULT '', origin TEXT DEFAULT 'chat', seen INTEGER DEFAULT 1,
+  right_since INTEGER DEFAULT 0, created_at REAL, resolved_at REAL);
+CREATE TABLE IF NOT EXISTS quizzes (
+  id INTEGER PRIMARY KEY, topic TEXT, items TEXT, score INTEGER, total INTEGER,
+  created_at REAL, completed_at REAL);
+CREATE TABLE IF NOT EXISTS attempts (
+  id INTEGER PRIMARY KEY, quiz_id INTEGER REFERENCES quizzes(id) ON DELETE CASCADE,
+  item INTEGER, answer TEXT, correct INTEGER, created_at REAL);
+CREATE TABLE IF NOT EXISTS notebooks (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, path TEXT UNIQUE NOT NULL,
+  created_at REAL, opened_at REAL);
+CREATE TABLE IF NOT EXISTS plans (
+  id INTEGER PRIMARY KEY, notebook_id INTEGER, payload TEXT, done TEXT DEFAULT '[]',
+  excluded TEXT DEFAULT '[]', created_at REAL, updated_at REAL);
+CREATE TABLE IF NOT EXISTS cache (
+  key TEXT PRIMARY KEY, value TEXT, expires_at REAL);
+CREATE TABLE IF NOT EXISTS notebook_files (
+  notebook_id INTEGER NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+  rel_path TEXT NOT NULL, source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE,
+  mtime REAL, size INTEGER, PRIMARY KEY (notebook_id, rel_path));
+"""
+
+# Columns added after the first release; an older curie.db gets them on open.
+_ADDED_COLUMNS = (("sessions", "notebook_id", "INTEGER"), ("quizzes", "notebook_id", "INTEGER"),
+                  ("quizzes", "file", "TEXT DEFAULT ''"), ("quizzes", "kind", "TEXT DEFAULT 'quiz'"),
+                  # gaps: dedup by meaning, the notebook they came from, how they were
+                  # reached (`why`), and the dates that drive their half-life
+                  ("misconceptions", "embedding", "TEXT"), ("misconceptions", "embed_model", "TEXT"),
+                  ("misconceptions", "notebook_id", "INTEGER"), ("misconceptions", "why", "TEXT DEFAULT ''"),
+                  ("misconceptions", "last_seen_at", "REAL"), ("misconceptions", "last_right_at", "REAL"),
+                  ("misconceptions", "half_life_days", "REAL DEFAULT 1"))
+
+
+class Store:
+    def __init__(self, path: Optional[str] = None):
+        self.path = path or config.DB_PATH
+        if self.path != ":memory:":
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            if not os.path.exists(self.path):
+                open(self.path, "a").close()
+                os.chmod(self.path, stat.S_IRUSR | stat.S_IWUSR)
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.execute("PRAGMA journal_mode = WAL") if self.path != ":memory:" else None
+        self.db.executescript(_SCHEMA)
+        for table, col, decl in _ADDED_COLUMNS:
+            have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            if col not in have:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        self.db.commit()
+        self._lock = threading.Lock()
+        self.notebook_id: Optional[int] = None   # set by notebooks.use(); None = every source
+
+    def _scope(self, alias="s"):
+        """SQL (and args) limiting sources to the open notebook, or nothing."""
+        if self.notebook_id is None:
+            return "", ()
+        return (f" AND {alias}.id IN (SELECT source_id FROM notebook_files WHERE notebook_id = ?)",
+                (self.notebook_id,))
+
+    def _x(self, sql, args=()):
+        with self._lock:
+            cur = self.db.execute(sql, args)
+            self.db.commit()
+            return cur
+
+    def _all(self, sql, args=()):
+        with self._lock:
+            return [dict(r) for r in self.db.execute(sql, args).fetchall()]
+
+    # ── sources and chunks ──────────────────────────────────────────────────
+    def source_by_sha(self, sha):
+        r = self._all("SELECT * FROM sources WHERE sha = ?", (sha,))
+        return r[0] if r else None
+
+    def add_source(self, name, origin, sha, subject, chunks, embeddings=None, embed_model=""):
+        """chunks: [(page, text)]. Returns the new source id."""
+        with self._lock:
+            cur = self.db.execute(
+                "INSERT INTO sources(name, origin, sha, subject, chars, added_at) VALUES (?,?,?,?,?,?)",
+                (name, origin, sha, subject or "", sum(len(t) for _, t in chunks), time.time()))
+            sid = cur.lastrowid
+            for i, (page, text) in enumerate(chunks):
+                vec = embeddings[i] if embeddings and i < len(embeddings) else None
+                self.db.execute(
+                    "INSERT INTO chunks(source_id, ord, page, text, embedding, embed_model) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (sid, i, page or "", text, json.dumps(vec) if vec else None,
+                     embed_model if vec else ""))
+            self.db.commit()
+        return sid
+
+    def sources(self):
+        return self._all("SELECT s.*, (SELECT COUNT(*) FROM chunks c WHERE c.source_id = s.id) AS n_chunks, "
+                         "(SELECT COUNT(*) FROM chunks c WHERE c.source_id = s.id AND c.embedding IS NOT NULL) "
+                         "AS n_embedded FROM sources s ORDER BY s.added_at")
+
+    def remove_source(self, sid) -> bool:
+        return self._x("DELETE FROM sources WHERE id = ?", (sid,)).rowcount > 0
+
+    def keyword_search(self, fts_query, limit=30):
+        if not fts_query:
+            return []
+        scope, sargs = self._scope()
+        try:
+            return self._all(
+                "SELECT c.id, c.source_id, c.page, c.text, s.name, bm25(chunks_fts) AS score "
+                "FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid "
+                "JOIN sources s ON s.id = c.source_id "
+                "WHERE chunks_fts MATCH ?" + scope + " ORDER BY score LIMIT ?",
+                (fts_query,) + sargs + (limit,))
+        except sqlite3.OperationalError:
+            return []
+
+    def chunks_with_vectors(self, embed_model):
+        scope, sargs = self._scope()
+        return self._all("SELECT c.id, c.source_id, c.page, c.text, c.embedding, s.name "
+                         "FROM chunks c JOIN sources s ON s.id = c.source_id "
+                         "WHERE c.embedding IS NOT NULL AND c.embed_model = ?" + scope,
+                         (embed_model,) + sargs)
+
+    def chunks_missing_vectors(self, source_ids, embed_model):
+        """Passages of these sources not yet embedded by `embed_model` (to backfill)."""
+        if not source_ids:
+            return []
+        q = ",".join("?" * len(source_ids))
+        return self._all(f"SELECT id, text FROM chunks WHERE source_id IN ({q}) "
+                         f"AND (embedding IS NULL OR embed_model != ?) ORDER BY id",
+                         tuple(source_ids) + (embed_model,))
+
+    def set_vectors(self, pairs, embed_model):
+        """pairs: [(chunk_id, vector)]."""
+        with self._lock:
+            self.db.executemany("UPDATE chunks SET embedding = ?, embed_model = ? WHERE id = ?",
+                                [(json.dumps(v), embed_model, cid) for cid, v in pairs])
+            self.db.commit()
+
+    # ── notebooks ───────────────────────────────────────────────────────────
+    def notebook(self, path):
+        r = self._all("SELECT * FROM notebooks WHERE path = ?", (path,))
+        return r[0] if r else None
+
+    def add_notebook(self, name, path):
+        now = time.time()
+        self._x("INSERT OR IGNORE INTO notebooks(name, path, created_at, opened_at) VALUES (?,?,?,?)",
+                (name, path, now, now))
+        return self.notebook(path)
+
+    def touch_notebook(self, nid):
+        self._x("UPDATE notebooks SET opened_at = ? WHERE id = ?", (time.time(), nid))
+
+    def notebooks(self):
+        return self._all("SELECT n.*, (SELECT COUNT(*) FROM notebook_files f WHERE f.notebook_id = n.id) "
+                         "AS n_files FROM notebooks n ORDER BY opened_at DESC")
+
+    def notebook_files(self, nid):
+        return self._all("SELECT f.*, s.name, s.chars, "
+                         "(SELECT COUNT(*) FROM chunks c WHERE c.source_id = f.source_id) AS n_chunks, "
+                         "(SELECT COUNT(*) FROM chunks c WHERE c.source_id = f.source_id "
+                         " AND c.embedding IS NOT NULL) AS n_embedded "
+                         "FROM notebook_files f LEFT JOIN sources s ON s.id = f.source_id "
+                         "WHERE f.notebook_id = ? ORDER BY f.rel_path", (nid,))
+
+    def link_file(self, nid, rel_path, source_id, mtime, size):
+        self._x("INSERT OR REPLACE INTO notebook_files(notebook_id, rel_path, source_id, mtime, size) "
+                "VALUES (?,?,?,?,?)", (nid, rel_path, source_id, mtime, size))
+
+    def unlink_file(self, nid, rel_path):
+        self._x("DELETE FROM notebook_files WHERE notebook_id = ? AND rel_path = ?", (nid, rel_path))
+
+    def drop_orphan(self, source_id) -> bool:
+        """Delete a notebook-only source no notebook links any more. True if deleted."""
+        r = self._all("SELECT origin FROM sources WHERE id = ?", (source_id,))
+        if not r or not str(r[0]["origin"] or "").startswith("notebook:"):
+            return False            # added with the old global `curie add`: leave it be
+        if self._all("SELECT 1 FROM notebook_files WHERE source_id = ? LIMIT 1", (source_id,)):
+            return False
+        return self.remove_source(source_id)
+
+    def chunks_of(self, chunk_ids):
+        if not chunk_ids:
+            return []
+        q = ",".join("?" * len(chunk_ids))
+        return self._all(f"SELECT c.id, c.source_id, c.page, c.text, s.name FROM chunks c "
+                         f"JOIN sources s ON s.id = c.source_id WHERE c.id IN ({q})", tuple(chunk_ids))
+
+    def chunk_count(self) -> int:
+        return self._all("SELECT COUNT(*) AS n FROM chunks")[0]["n"]
+
+    # ── sessions and messages ───────────────────────────────────────────────
+    def new_session(self, title=""):
+        now = time.time()
+        return self._x("INSERT INTO sessions(title, created_at, updated_at, notebook_id) VALUES (?,?,?,?)",
+                       (title, now, now, self.notebook_id)).lastrowid
+
+    def sessions(self, limit=20):
+        return self._all("SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS n "
+                         "FROM sessions s ORDER BY updated_at DESC LIMIT ?", (limit,))
+
+    def add_message(self, session_id, role, content, meta=None):
+        now = time.time()
+        self._x("INSERT INTO messages(session_id, role, content, meta, created_at) VALUES (?,?,?,?,?)",
+                (session_id, role, content, json.dumps(meta or {}), now))
+        self._x("UPDATE sessions SET updated_at = ?, title = CASE WHEN title = '' THEN ? ELSE title END "
+                "WHERE id = ?", (now, content[:60] if role == "user" else "", session_id))
+
+    def recent_messages(self, session_id, limit=6):
+        rows = self._all("SELECT role, content FROM messages WHERE session_id = ? "
+                         "ORDER BY id DESC LIMIT ?", (session_id, limit))
+        return list(reversed(rows))
+
+    # ── misconceptions ──────────────────────────────────────────────────────
+    # Half-life: a gap's hold on you halves every `half_life_days` you go without
+    # it coming back. Getting it right doubles the half-life (1, 2, 4, 8 days…, the
+    # spaced-repetition curve); getting it wrong again resets it to a day. Two
+    # right answers in a row still close it outright, as on the web app.
+    def open_misconceptions(self, limit=50):
+        return self._all("SELECT * FROM misconceptions WHERE resolved_at IS NULL "
+                         "ORDER BY created_at DESC LIMIT ?", (limit,))
+
+    def all_misconceptions(self):
+        return self._all("SELECT * FROM misconceptions ORDER BY resolved_at IS NOT NULL, created_at DESC")
+
+    def misconception(self, mid):
+        r = self._all("SELECT * FROM misconceptions WHERE id = ?", (mid,))
+        return r[0] if r else None
+
+    def misconceptions_with_vectors(self, embed_model):
+        return self._all("SELECT * FROM misconceptions WHERE embedding IS NOT NULL AND embed_model = ?",
+                         (embed_model,))
+
+    def add_misconception(self, description, correction="", topic="", origin="chat",
+                          why="", embedding=None, embed_model=""):
+        now = time.time()
+        return self._x("INSERT INTO misconceptions(description, correction, topic, origin, created_at, "
+                       "why, embedding, embed_model, notebook_id, last_seen_at, half_life_days) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?,1)",
+                       (description, correction, topic, origin, now, why,
+                        json.dumps(embedding) if embedding else None, embed_model or None,
+                        self.notebook_id, now)).lastrowid
+
+    def bump_misconception(self, mid, reopen=False):
+        """It came back: count it, reset the run of right answers and the half-life."""
+        self._x("UPDATE misconceptions SET seen = seen + 1, right_since = 0, last_seen_at = ?, "
+                "half_life_days = 1" + (", resolved_at = NULL" if reopen else "") + " WHERE id = ?",
+                (time.time(), mid))
+
+    def credit_misconception(self, mid, needed=2) -> bool:
+        """A right answer on it. True if that closed it."""
+        self._x("UPDATE misconceptions SET right_since = right_since + 1, last_right_at = ?, "
+                "half_life_days = MIN(COALESCE(half_life_days, 1) * 2, 64) WHERE id = ?",
+                (time.time(), mid))
+        r = self._all("SELECT right_since FROM misconceptions WHERE id = ?", (mid,))
+        if r and r[0]["right_since"] >= needed:
+            self.resolve_misconception(mid)
+            return True
+        return False
+
+    @staticmethod
+    def strength(row, now=None) -> float:
+        """How much hold the gap still has on you, 1.0 (fresh) … 0 — 0.5^(days ÷ half-life)."""
+        now = now or time.time()
+        since = row["last_right_at"] or row["last_seen_at"] or row["created_at"] or now
+        if not row["last_right_at"]:
+            return 1.0                                  # never got it right yet
+        hl = max(0.25, float(row["half_life_days"] or 1))
+        return round(0.5 ** (max(0.0, now - since) / 86400.0 / hl), 3)
+
+    def resolve_misconception(self, mid) -> bool:
+        return self._x("UPDATE misconceptions SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL",
+                       (time.time(), mid)).rowcount > 0
+
+    # ── quizzes ─────────────────────────────────────────────────────────────
+    def add_quiz(self, topic, items):
+        return self._x("INSERT INTO quizzes(topic, items, total, created_at, notebook_id) VALUES (?,?,?,?,?)",
+                       (topic, json.dumps(items), len(items), time.time(), self.notebook_id)).lastrowid
+
+    def set_quiz_file(self, quiz_id, path):
+        self._x("UPDATE quizzes SET file = ? WHERE id = ?", (path, quiz_id))
+
+    def add_attempt(self, quiz_id, item, answer, correct):
+        self._x("INSERT INTO attempts(quiz_id, item, answer, correct, created_at) VALUES (?,?,?,?,?)",
+                (quiz_id, item, answer, 1 if correct else 0, time.time()))
+
+    def finish_quiz(self, quiz_id, score):
+        self._x("UPDATE quizzes SET score = ?, completed_at = ? WHERE id = ?", (score, time.time(), quiz_id))
+
+    def quizzes(self, limit=10):
+        return self._all("SELECT id, topic, score, total, created_at, completed_at FROM quizzes "
+                         "ORDER BY created_at DESC LIMIT ?", (limit,))
+
+    # ── study plans ─────────────────────────────────────────────────────────
+    def plan(self, nid):
+        r = self._all("SELECT * FROM plans WHERE notebook_id IS ? ORDER BY id DESC LIMIT 1", (nid,))
+        return r[0] if r else None
+
+    def save_plan(self, nid, payload, done=None, excluded=None):
+        now = time.time()
+        cur = self.plan(nid)
+        if cur:
+            self._x("UPDATE plans SET payload = ?, done = ?, excluded = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(payload), json.dumps(done if done is not None else json.loads(cur["done"])),
+                     json.dumps(excluded if excluded is not None else json.loads(cur["excluded"])),
+                     now, cur["id"]))
+            return cur["id"]
+        return self._x("INSERT INTO plans(notebook_id, payload, done, excluded, created_at, updated_at) "
+                       "VALUES (?,?,?,?,?,?)", (nid, json.dumps(payload), json.dumps(done or []),
+                                                json.dumps(excluded or []), now, now)).lastrowid
+
+    def set_plan_done(self, plan_id, done):
+        self._x("UPDATE plans SET done = ?, updated_at = ? WHERE id = ?", (json.dumps(done), time.time(), plan_id))
+
+    def quizzes_for(self, nid):
+        """Every quiz taken in a notebook, with its attempts — the evidence a plan weighs."""
+        qs = self._all("SELECT * FROM quizzes WHERE notebook_id IS ? ORDER BY id", (nid,))
+        out = []
+        for q in qs:
+            at = self._all("SELECT * FROM attempts WHERE quiz_id = ? ORDER BY id", (q["id"],))
+            out.append((q, at))
+        return out
+
+    def attempts_since(self, t0):
+        return self._all("SELECT a.*, q.items, q.topic FROM attempts a JOIN quizzes q ON q.id = a.quiz_id "
+                         "WHERE a.created_at >= ? ORDER BY a.id", (t0,))
+
+    def mark_quiz_kind(self, quiz_id, kind):
+        self._x("UPDATE quizzes SET kind = ? WHERE id = ?", (kind, quiz_id))
+
+    # ── a small cache for model answers that only change when the notes do ──
+    def cache_get(self, key):
+        r = self._all("SELECT value, expires_at FROM cache WHERE key = ?", (key,))
+        if not r or (r[0]["expires_at"] and r[0]["expires_at"] < time.time()):
+            return None
+        return json.loads(r[0]["value"])
+
+    def cache_put(self, key, value, ttl=30 * 86400):
+        self._x("INSERT OR REPLACE INTO cache(key, value, expires_at) VALUES (?,?,?)",
+                (key, json.dumps(value), time.time() + ttl if ttl else None))

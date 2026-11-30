@@ -1,0 +1,1118 @@
+"""`curie` — the study tutor in a terminal, on your own models or your own keys.
+
+    curie setup                    pick local models or your API keys (no account)
+    curie doctor                   check models, embeddings, web, and prompt sizes
+    curie new "name"               make a notebook: a folder in ~/Curie for your files
+    curie notebooks                list them (› marks the open one)
+    curie open "name"              switch notebook
+    curie folder                   show the open notebook's folder in Finder
+    curie add <file|folder>...     copy notes into the open notebook (or just drop them in)
+    curie sources                  what's in the open notebook
+    curie ask "question"           one question, one answer
+    curie plan [new|today|done n]  your study plan for this notebook (--exam YYYY-MM-DD)
+    curie diagnostic               one question per topic; rebuilds the plan around the results
+    curie flashcards [topic]       flashcards, reviewed here, saved as .md and Anki .tsv
+    curie fix [gap id]             re-teach a gap: explain, check, switch style if it didn't land
+    curie review                   today's mistakes grouped into what's behind them, with fixes
+    curie next                     what to do now
+    curie chat                     a conversation (/quiz /gaps /web /new /debug /exit)
+    curie quiz [topic] [-n 5]      a multiple-choice quiz from your notes
+    curie gaps [--all] [--resolve ID]   your open misconceptions
+    curie web "query" [--add N]    search the web, add the best N pages to your notes
+    curie search "query"           show which passages a question would use
+
+Every message shows its steps live (route, find, write, check, remember): which
+model, tokens in and out, time, rate-limit waits, and why anything failed.
+--quiet hides them; in chat, /steps toggles them. --debug adds the full trace.
+
+Notebooks: Curie reads whatever is in the open notebook's folder, every time —
+add, change or delete files there and it notices. Quizzes are saved as Markdown
+in the notebook's generated/ folder. With no notebook yet, the first command
+that needs one makes one for you.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import textwrap
+import time
+
+from . import (config, flashcards as fcmod, gaps as gapmod, ingest, library, notebooks as nbmod,
+               planner, quiz as quizmod, reteach, retrieve, web)
+from .providers import LLM, NoModel
+from .steps import StepView
+from .store import Store
+from .tutor import Curie
+
+_TTY = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def _c(code, s):
+    return f"\033[{code}m{s}\033[0m" if _TTY else s
+
+
+dim = lambda s: _c("2", s)        # noqa: E731
+bold = lambda s: _c("1", s)       # noqa: E731
+green = lambda s: _c("32", s)     # noqa: E731
+red = lambda s: _c("31", s)       # noqa: E731
+yellow = lambda s: _c("33", s)    # noqa: E731
+
+
+def _wrap(text, indent=""):
+    width = min(100, max(40, (os.get_terminal_size().columns if _TTY else 100) - 2))
+    out = []
+    for para in str(text).split("\n"):
+        out.append(textwrap.fill(para, width, initial_indent=indent, subsequent_indent=indent,
+                                 replace_whitespace=False) if para.strip() else "")
+    return "\n".join(out)
+
+
+def _ask_input(prompt, default=""):
+    try:
+        v = input(f"{prompt}{f' [{default}]' if default else ''}: ").strip()
+    except EOFError:
+        v = ""
+    return v or default
+
+
+def _curie(need_model=True) -> Curie:
+    """need_model=False for commands that only read files and search (no chat model)."""
+    cfg = config.load()
+    if need_model and not cfg.get("providers"):
+        sys.exit("Curie isn't set up yet. Run: curie setup")
+    if cfg.get("mode") == "cloud":
+        sys.exit("Cloud mode (Curie's own models, with sign-in) isn't built yet. "
+                 "Run `curie setup` and pick local models or your own keys.")
+    return Curie(cfg, Store(), LLM(cfg))
+
+
+def _watch(c, quiet=False):
+    """Show every step of every message live (see steps.py). Returns the view, or None."""
+    if quiet:
+        c.llm.on_event = None
+        return None
+    view = StepView()
+    c.llm.on_event = view.on_event
+    return view
+
+
+def _print_trace(trace):
+    if not trace:
+        return
+    print(dim("─" * 60))
+    for r in trace:
+        if r.get("error"):
+            print(dim(f"  {r['agent']:<8} {r['provider']}/{r['model']}  ✗ {r['error']}"))
+            continue
+        print(dim(f"  {r['agent']:<8} {r['provider']}/{r['model']}  "
+                  f"{r.get('in_tokens', 0)}→{r.get('out_tokens', 0) or 0} tok  {r.get('ms', 0)} ms"
+                  + (f"  ({r['parse']})" if r.get("parse") else "")))
+    print(dim("─" * 60))
+
+
+# ── setup ───────────────────────────────────────────────────────────────────
+def cmd_setup(a):
+    cfg = config.load()
+    if a.provider:                                   # non-interactive
+        p = config.provider(a.provider, base_url=a.base_url, small=a.small, large=a.large,
+                            embed=a.embed, key=a.key)
+        cfg["providers"] = ([q for q in cfg["providers"] if q.get("name") != p["name"]] + [p]
+                            if a.add else [p])
+        cfg["mode"] = "local" if a.provider in config.LOCAL_PRESETS and not a.add else (
+            cfg.get("mode") or "keys")
+        if a.web_url:
+            cfg["web"]["base_url"] = a.web_url
+        if a.web_key:
+            cfg["web"]["key"] = a.web_key
+        config.save(cfg)
+        print(f"Saved. Provider chain: {' → '.join(q['name'] for q in cfg['providers'])}")
+        print(f"{p['name']}: {LLM(cfg).ping(p)}")
+        return
+
+    print(bold("Curie setup") + dim(f"  (saved to {config.CONFIG_PATH})\n"))
+    print("How should Curie think?\n"
+          "  1  Local models on this computer (Ollama, llama.cpp, LM Studio) — no account, no keys\n"
+          "  2  My own API keys (Groq, Gemini, OpenAI, OpenRouter) — no account\n"
+          "  3  Curie's cloud models, with sign-in")
+    choice = _ask_input("Choose 1, 2 or 3", "1")
+    if choice == "3":
+        print(yellow("\nCloud mode isn't built yet — it needs a sign-in page on the website. "
+                     "Pick 1 or 2 for now."))
+        return
+    providers = []
+    if choice == "1":
+        name = _ask_input("Which local server: ollama, llamacpp or lmstudio", "ollama")
+        pre = config.PRESETS.get(name) or sys.exit(f"unknown: {name}")
+        base = _ask_input("Address", pre["base_url"])
+        small = _ask_input("Small model (routing, checking)", pre["small"])
+        large = _ask_input("Large model (teaching, quizzes)", pre["large"])
+        embed = _ask_input("Embedding model (blank = keyword search only)", pre["embed"])
+        providers.append(config.provider(name, base_url=base, small=small, large=large, embed=embed))
+        if _ask_input("Add an API provider as a fallback when the local one fails? y/n", "n") == "y":
+            choice = "2"
+    if choice == "2":
+        while True:
+            name = _ask_input("Provider: groq, gemini, openai or openrouter (blank to finish)", "")
+            if not name:
+                break
+            if name not in config.PRESETS:
+                print("  unknown provider")
+                continue
+            pre = config.PRESETS[name]
+            env = pre.get("key_env", "")
+            have_env = bool(env and os.environ.get(env))
+            key = "" if have_env else _ask_input(f"  API key (or leave blank and set {env})", "")
+            providers.append(config.provider(
+                name, key=key, small=_ask_input("  Small model", pre["small"]),
+                large=_ask_input("  Large model", pre["large"]),
+                embed=_ask_input("  Embedding model (blank = none)", pre["embed"])))
+    if not providers:
+        print("Nothing set up.")
+        return
+    cfg["providers"] = providers
+    cfg["mode"] = "local" if providers[0]["name"] in config.LOCAL_PRESETS else "keys"
+    print("\nWeb search (optional) uses Firecrawl: your key with the hosted API, or your own instance.")
+    w = _ask_input("Firecrawl address (blank = skip)", "")
+    if w:
+        cfg["web"]["base_url"] = w
+        if "firecrawl.dev" in w and not os.environ.get("FIRECRAWL_API_KEY"):
+            cfg["web"]["key"] = _ask_input("Firecrawl API key", "")
+    else:
+        cfg["web"]["base_url"] = ""
+    config.save(cfg)
+    print()
+    llm = LLM(cfg)
+    for p in providers:
+        print(f"  {p['name']:<10} {llm.ping(p)}")
+    print(green("\nSaved.") + ' Next: curie new "a name"   (makes a folder for your notes)')
+
+
+# ── doctor ──────────────────────────────────────────────────────────────────
+def cmd_doctor(a):
+    import prompts
+    try:
+        import tokens
+        tok = tokens.stats()["tokenizer"]
+        count = tokens.count
+    except Exception:  # noqa: BLE001
+        tok, count = "estimate", (lambda s: len(s) // 4)
+    cfg = config.load()
+    print(bold("Config ") + config.CONFIG_PATH + f"  mode={cfg.get('mode') or 'not set up'}")
+    llm = LLM(cfg)
+    for p in cfg.get("providers") or []:
+        print(f"  {p['name']:<10} small={p.get('small')} large={p.get('large')} "
+              f"embed={p.get('embed') or '-'}  →  {llm.ping(p)}")
+    st = Store()
+    print(bold("Notes  ") + f"{len(st.sources())} sources, {st.chunk_count()} passages  ({config.DB_PATH})")
+    nb = nbmod.current(cfg, st)
+    print(bold("Notebook ") + (f"{nb['name']}  ({nb['path']})" if nb else "none open")
+          + dim(f"   all notebooks live in {nbmod.root()}"))
+    emb = llm.embed_model()
+    kind = (cfg.get("embedder") or {}).get("kind", "local")
+    why = llm.local_embed_status() if kind == "local" else ""
+    print(bold("Search ") + ("keywords + meaning (" + emb + ")" if emb else "keywords only")
+          + (red(f"  — local embedder: {why}") if why and why != "ok" else ""))
+    print(bold("Web    ") + (config.web_url(cfg) or "off")
+          + ("" if not config.web_url(cfg) else "  key=" + ("set" if config.web_key(cfg) else "none")))
+    tutor = count(prompts.get("_CONVERSATION_SYSTEM_PROMPT")) + sum(
+        count(prompts.get(n)) for n in ("_NOTATION", "_READABILITY", "_TEACH_ANYWAY", "_UNTRUSTED_SOURCE"))
+    print(bold("Prompts") + f" tutor system prompt ≈ {tutor:,} tokens ({tok}); "
+          f"with notes and history a turn is ≈ {tutor + 4500:,}.")
+    for p in cfg.get("providers") or []:
+        if p.get("kind") == "ollama" and int(p.get("num_ctx") or 0) < tutor + 6000:
+            print(red(f"  {p['name']}: num_ctx {p.get('num_ctx')} is too small — the start of the "
+                      f"prompt would be cut off. Set it to at least {tutor + 6000:,} in config.json."))
+
+
+# ── notebooks ───────────────────────────────────────────────────────────────
+def _show_event(e):
+    k, name = e["kind"], e["name"]
+    if k in ("added", "updated"):
+        print(green("  + " if k == "added" else "  ~ ") + f"{name}  {e.get('chunks') or 0} passage" + ("" if e.get('chunks') == 1 else "s")
+              + ("" if e.get("embedded") else dim("  (keywords only)"))
+              + dim(f"  {e.get('secs', 0)}s" + ("  re-read, it changed" if k == "updated" else "")))
+    elif k == "linked":
+        print(green("  + ") + name + dim("  (already read in another notebook)"))
+    elif k == "removed":
+        print(dim(f"  - {name}  gone from the folder, removed"))
+    elif k == "failed":
+        print(red("  ✗ ") + f"{name}  {e.get('error')}")
+    elif k == "embedded":
+        print(dim(f"  embedded {e['chunks']} older passages for search by meaning"))
+
+
+_WARNED = []
+
+
+def _embedder_warning(c):
+    """Say, once per command, when search by meaning is off because the local embedder can't load."""
+    if _WARNED:
+        return
+    _WARNED.append(1)
+    e = c.cfg.get("embedder") or {}
+    if (e.get("kind") if isinstance(e, dict) else e) not in (None, "", "local"):
+        return
+    why = c.llm.local_embed_status()
+    if why == "ok" or c.llm.embed_model():
+        return
+    print(yellow("Search by meaning is OFF — keywords only. ") + dim(f"The local embedder can't load: {why}."))
+    print(dim(f"  Fix: {sys.executable} -m pip install fastembed   (then run the same command again)"))
+
+
+def _sync(c, nb):
+    """Catch up with the notebook folder, saying what changed (nothing, usually)."""
+    _embedder_warning(c)
+    if c.llm.embed_model().startswith("local/") and not (
+            os.path.isdir(config.MODELS_DIR) and os.listdir(config.MODELS_DIR)):
+        if nbmod._files(nb["path"]):
+            print(dim("First time: downloading the local embedding model (~67 MB, once)…"))
+    return nbmod.sync(c, nb, on_event=_show_event)
+
+
+def _notebook(c, create=True):
+    """The open notebook, synced and scoping every search. With none open, make one."""
+    nb = nbmod.current(c.cfg, c.store)
+    if nb is None:
+        if not create:
+            return None
+        nb = nbmod.create(c.store)
+        nbmod.use(c.cfg, c.store, nb)
+        _announce_new(nb)
+    else:
+        nbmod.use(c.cfg, c.store, nb, save=False)
+    _sync(c, nb)
+    return nb
+
+
+def _announce_new(nb, reveal=True):
+    print(bold("Notebook: ") + nb["name"])
+    print("  " + nb["path"])
+    print(dim("  Drop your notes in that folder (pdf, docx, pptx, txt, md, html). "
+              f"Quizzes go in {config.GENERATED}/."))
+    if reveal and nbmod.reveal(nb["path"]):
+        print(dim("  (opened it in Finder)"))
+
+
+def cmd_new(a):
+    c = _curie(need_model=False)
+    name = " ".join(a.name)
+    existed = bool(name) and os.path.isdir(os.path.join(nbmod.root(), nbmod._safe_name(name)))
+    nb = nbmod.create(c.store, name)
+    nbmod.use(c.cfg, c.store, nb)
+    if existed:
+        print(dim("That notebook already exists — opened it."))
+    _announce_new(nb, reveal=not a.no_finder)
+
+
+def cmd_notebooks(a):
+    c = _curie(need_model=False)
+    nbmod.discover(c.store)                          # picks up folders made in Finder
+    cur = str(c.cfg.get("notebook") or "")
+    rows = [nb for nb in c.store.notebooks() if os.path.isdir(nb["path"])]
+    if not rows:
+        print('No notebooks yet. Make one: curie new "Chem paper 2"')
+    for nb in rows:
+        here = nb["path"] == cur
+        print((bold("› ") if here else "  ") + (bold(nb["name"]) if here else nb["name"])
+              + dim(f"  {nb['n_files']} files  {nb['path']}"))
+
+
+def cmd_open(a):
+    c = _curie(need_model=False)
+    name = " ".join(a.name)
+    try:
+        nb = nbmod.find(c.store, name)
+    except nbmod.NotebookError as e:
+        sys.exit(str(e))
+    if not nb:
+        sys.exit(f'No notebook called {name!r}. Make it: curie new "{name}"   (or: curie notebooks)')
+    nbmod.use(c.cfg, c.store, nb)
+    print(bold("Notebook: ") + nb["name"] + dim(f"  {nb['path']}"))
+    _sync(c, nb)
+
+
+def cmd_folder(a):
+    c = _curie(need_model=False)
+    nb = _notebook(c)
+    if not nbmod.reveal(nb["path"]):
+        print(nb["path"])
+
+
+# ── notes ───────────────────────────────────────────────────────────────────
+def cmd_add(a):
+    c = _curie(need_model=False)
+    nb = _notebook(c)
+    if not c.llm.embed_model():
+        print(dim("No embedder — these will be found by keywords only. (`curie doctor` says why.)"))
+    for src, dest, why in nbmod.import_paths(nb, a.paths):
+        if why == "already in this notebook":
+            continue
+        if why:
+            print(red("  ✗ ") + f"{src}  {why}")
+    _sync(c, nb)
+
+
+def cmd_sources(a):
+    c = _curie(need_model=False)
+    nb = _notebook(c, create=False)
+    if nb is None:
+        rows = c.store.sources()
+        if not rows:
+            print('No notebook yet. Make one: curie new "a name"')
+            return
+        print(dim("No notebook open. Notes added before notebooks existed:"))
+        for s in rows:
+            print(f"  {s['id']:>3}  {s['name']}  " + dim(f"{s['n_chunks']} passages, {s['n_embedded']} embedded"))
+        print(dim('\nThese aren\'t in any notebook. To study from notebooks: curie new "a name"'))
+        return
+    print(bold(nb["name"]) + dim(f"  {nb['path']}"))
+    rows = c.store.notebook_files(nb["id"])
+    if not rows:
+        print(dim("  empty — drop files into the folder above"))
+    for f in rows:
+        if not f["source_id"]:
+            print(f"  {f['rel_path']}  " + red("couldn't read it") + dim("  (change or replace the file to retry)"))
+            continue
+        print(f"  {f['rel_path']}  " + dim(f"{f['n_chunks']} passages, {f['n_embedded']} embedded"))
+    gen = os.path.join(nb["path"], config.GENERATED)
+    made = sorted(x for x in os.listdir(gen) if not x.startswith(".")) if os.path.isdir(gen) else []
+    if made:
+        print(dim(f"  {config.GENERATED}/: {len(made)} file{'s' if len(made) != 1 else ''}, latest {made[-1]}"))
+
+
+def cmd_search(a):
+    c = _curie(need_model=False)
+    _notebook(c)
+    for p in retrieve.search(c.store, c.llm, a.query, k=a.k):
+        print(bold(f"[{p['name']} {p['page']}]".replace(" ]", "]")) + dim(f"  {p['why']}"))
+        print(_wrap(p["text"][:400] + ("…" if len(p["text"]) > 400 else ""), "  ") + "\n")
+
+
+# ── tutoring ────────────────────────────────────────────────────────────────
+def _show_turn(c, r, debug):
+    print()
+    if r.get("answer"):
+        print(_wrap(r["answer"]))
+    if r.get("sources"):
+        print(dim("\nfrom: " + ", ".join(r["sources"])))
+    rv = r.get("review")
+    if rv and rv.get("supported") is False:
+        print(yellow("reviewer: " + (rv.get("note") or "some of that isn't in your notes")
+                     + (" — corrected" if rv.get("applied") else "")))
+    if rv and rv.get("taught") is False:
+        print(yellow("reviewer: that reply didn't really teach it — ask again, or try `curie quiz`"))
+    g = r.get("gap")
+    if g:
+        print(yellow(("noted a gap: " if g["new"] else "seen this gap again: ") + g["description"]))
+    if debug:
+        _print_trace(r.get("trace"))
+    return r.get("action")
+
+
+def _run_action(c, action, session_debug):
+    if not action:
+        return
+    if action["type"] == "quiz":
+        if _ask_input(f"\nStart a quiz on {action['topic'][:60]!r}? y/n", "y") == "y":
+            _quiz(c, action["topic"], action.get("count") or 5, "medium", session_debug)
+    elif action["type"] == "web":
+        if not config.web_url(c.cfg):
+            print(dim("(web search isn't set up — `curie setup` to add Firecrawl)"))
+        elif _ask_input(f"\nSearch the web for {action['query'][:60]!r}? y/n", "n") == "y":
+            _web(c, action["query"], add=2)
+
+
+def cmd_ask(a):
+    c = _curie()
+    _notebook(c)
+    view = _watch(c, a.quiet)
+    r = c.ask(" ".join(a.question))
+    if view:
+        view.end()
+    _run_action(c, _show_turn(c, r, a.debug), a.debug)
+
+
+def cmd_chat(a):
+    c = _curie()
+    nb = _notebook(c)
+    sid = c.store.new_session()
+    debug = a.debug
+    view = _watch(c, a.quiet)
+    print(dim(f"Curie · {nb['name']} — ask anything about the notes in this notebook.\n"
+              "  /quiz [topic]  /flashcards [topic]  /plan [today|done n|new]  /diagnostic  /next\n"
+              "  /gaps  /fix [id]  /review  /web <query>  /sources  /new  /steps  /debug  /exit"))
+    while True:
+        try:
+            msg = input(bold("\ncu > ")).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not msg:
+            continue
+        if msg in ("/exit", "/quit", "/q"):
+            return
+        if msg == "/new":
+            sid = c.store.new_session()
+            print(dim("new conversation"))
+            continue
+        if msg == "/steps":
+            view = _watch(c, quiet=view is not None)
+            print(dim(f"steps {'on' if view else 'off'}"))
+            continue
+        if msg == "/debug":
+            debug = not debug
+            print(dim(f"debug {'on' if debug else 'off'}"))
+            continue
+        if msg == "/gaps":
+            _gaps(c.store, False)
+            continue
+        if msg == "/sources":
+            cmd_sources(argparse.Namespace())
+            continue
+        if msg.startswith("/quiz"):
+            _quiz(c, msg[5:].strip(), 5, "medium", debug)
+            continue
+        if msg.startswith("/web"):
+            _web(c, msg[4:].strip(), add=2)
+            continue
+        word = msg.split()[0][1:] if msg.startswith("/") else ""
+        if word in _CHAT_COMMANDS:
+            import shlex
+            try:
+                args = shlex.split(msg[1:])
+            except ValueError:
+                args = msg[1:].split()
+            try:
+                main(args + ([] if view or word == "next" else ["--quiet"]))
+            except SystemExit as e:
+                if e.code not in (None, 0):
+                    print(red(str(e.code)))
+            continue
+        if msg.startswith("/"):
+            print(dim("unknown command — the list is at the top of the chat"))
+            continue
+        if os.path.isdir(nb["path"]):
+            _sync(c, nb)                 # files dropped in mid-chat count from this message on
+        if view:
+            view.begin()
+        r = c.ask(msg, sid)
+        if view:
+            view.end()
+        _run_action(c, _show_turn(c, r, debug), debug)
+
+
+# Commands chat runs exactly as the terminal does: /plan today == curie plan today
+_CHAT_COMMANDS = ("plan", "diagnostic", "flashcards", "fix", "review", "next")
+
+
+# ── quizzes ─────────────────────────────────────────────────────────────────
+def _pick(letters):
+    """Read one answer letter. None means stop (q or an empty line)."""
+    while True:
+        pick = _ask_input("   answer").upper()[:1]
+        if pick in letters:
+            return letters.index(pick)
+        if pick == "Q" or pick == "":
+            return None
+        print(dim(f"   type {', '.join(letters)} (or q to stop)"))
+
+
+def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
+    """Run a quiz. `make` builds it (default: quiz.generate on `topic`)."""
+    print(dim(f"\nwriting {'the diagnostic' if kind == 'diagnostic' else f'{n} questions'}"
+              f"{' on ' + topic if topic and kind == 'quiz' else ''}…"))
+    start = len(c.llm.trace)
+    view = getattr(c.llm.on_event, "__self__", None)     # the StepView already watching, if any
+    if view:
+        view.begin()
+    try:
+        q = make() if make else quizmod.generate(c, topic, n, difficulty)
+    except (ValueError, NoModel, planner.PlanError) as e:
+        if view:
+            view.end()
+        print(red(str(e)))
+        return
+    if view:
+        view.end()
+    if debug:
+        _print_trace(c.llm.trace[start:])
+    if not q["items"]:
+        print(red("The model didn't write any usable questions. Try again, or a larger model."))
+        return
+    qid = c.store.add_quiz(q["topic"], q["items"])
+    if kind != "quiz":
+        c.store.mark_quiz_kind(qid, kind)
+    score, answers = 0, {}
+
+    def save():
+        nb = nbmod.current(c.cfg, c.store)
+        if nb is None or not answers:
+            return
+        try:
+            path = nbmod.write_quiz(nb, q["topic"], difficulty, q["items"], answers, score)
+        except OSError as e:
+            print(red(f"couldn't save the quiz: {e}"))
+            return
+        c.store.set_quiz_file(qid, path)
+        print(dim(f"saved: {os.path.relpath(path, nb['path'])}"))
+
+    for it in q["items"]:
+        print("\n" + bold(f"{it['id']}. ") + (dim(f"[{it['topic']}] ") if kind == "diagnostic" else "")
+              + _wrap(it["question"]))
+        letters = "ABCD"[:len(it["options"])]
+        for L, o in zip(letters, it["options"]):
+            print(f"   {L}  {o}")
+        pick = _pick(letters)
+        if pick is None:
+            c.store.finish_quiz(qid, score)
+            print(dim(f"stopped — {score} right so far"))
+            save()
+            return q
+        answers[it["id"]] = pick
+        m = quizmod.mark(c, qid, it, pick)
+        if m["correct"]:
+            score += 1
+            print(green("   ✓ right") + (dim("  — " + m["explanation"]) if m["explanation"] else ""))
+        else:
+            print(red(f"   ✗ it's {letters[it['correct_index']]}: {m['answer']}"))
+            if m["why"]:
+                print(_wrap(m["why"], "     "))
+            elif m["explanation"]:
+                print(_wrap(m["explanation"], "     "))
+            if m["gap"]:
+                g = m["gap"]
+                print(dim(f"     gap #{g['id']}: {g['description']}"
+                          + ("  (came back — re-opened)" if g.get("reopened") else
+                             "" if g.get("new") else "  (seen before)")))
+        for closed in m["closed"]:
+            print(green(f"   gap closed: {closed}"))
+    c.store.finish_quiz(qid, score)
+    print(bold(f"\n{score}/{len(q['items'])}") + dim("  — wrong answers are saved as gaps (curie gaps)"))
+    save()
+    return q
+
+
+def cmd_quiz(a):
+    c = _curie()
+    _notebook(c)
+    _watch(c, a.quiet)
+    _quiz(c, " ".join(a.topic), a.n, a.difficulty, a.debug)
+
+
+def _bar(x, width=10):
+    n = int(round(max(0.0, min(1.0, x)) * width))
+    return "█" * n + "░" * (width - n)
+
+
+def _gaps(st, show_all):
+    rows = st.all_misconceptions() if show_all else st.open_misconceptions(limit=100)
+    if not rows:
+        print("No gaps on record. Wrong quiz answers and mistakes you state in chat land here.")
+        return
+    names = {nb["id"]: nb["name"] for nb in st.notebooks()}
+    print(dim("   id  gap" + " " * 49 + "hold     half-life  seen"))
+    for g in rows:
+        done = g["resolved_at"] is not None
+        hold = 0.0 if done else Store.strength(g)
+        hl = float(g["half_life_days"] or 1)
+        line = (f"  {g['id']:>3}  " + _wrap(g["description"][:52].ljust(52))
+                + "  " + (dim("closed    ") if done else (red if hold > 0.6 else yellow)(_bar(hold)))
+                + dim(f"  {('%g' % hl) + 'd':<9}  {g['seen']}×"))
+        print(line)
+        meta = []
+        if g["notebook_id"] in names:
+            meta.append(names[g["notebook_id"]])
+        if g["origin"]:
+            meta.append(f"from {g['origin']}")
+        if g["right_since"] and not done:
+            meta.append(f"{g['right_since']} right in a row")
+        if g["correction"]:
+            meta.append("fix: " + g["correction"][:90])
+        if meta:
+            print(dim("       " + " · ".join(meta)))
+    print(dim("\n  hold: how strongly it still has you (fades by half every half-life without it coming back)."
+              "\n  Re-teach one: curie fix <id>   Close one by hand: curie gaps --resolve <id>"))
+
+
+def cmd_gaps(a):
+    st = Store()
+    if a.resolve:
+        print("Closed." if st.resolve_misconception(a.resolve) else "No open gap with that id.")
+        return
+    _gaps(st, a.all)
+
+
+# ── study plan ──────────────────────────────────────────────────────────────
+_PRI = {"high": lambda x: red(x), "medium": lambda x: yellow(x), "low": lambda x: dim(x)}
+
+
+def _show_plan(plan, done, days_ahead=7, fresh=False):
+    print(bold(f"\nStudy plan") + dim(f"  · {plan.get('days')} days from {plan.get('start_date')}"
+                                     + (f" · exam {plan['exam_date']}" if plan.get("exam_date") else "")
+                                     + f" · {plan.get('daily_minutes')} min a day"))
+    print(_wrap(plan.get("notes", ""), "  "))
+    if plan.get("strategy"):
+        print(_wrap("Strategy: " + plan["strategy"], "  "))
+    print()
+    for t in plan.get("topics", []):
+        known = dim("not tested") if t.get("mastery") is None else (
+            f"{round(t['mastery'])}% known" + dim(f" ({t.get('answered', 0)} answered)"))
+        print(f"  {t['order']:>2}. {bold(t['topic'])}  " + _PRI[t["priority"]](t["priority"])
+              + f"  {known}  " + dim(f"{t['minutes']} min over {t['sessions']} session"
+                                   + ("s" if t["sessions"] != 1 else "")))
+        if t.get("note"):
+            print(dim(f"      → {t['note']}"))
+    late = planner.overdue(plan, done)
+    if late:
+        print(yellow(f"\n  {len(late)} block{'s' if len(late) != 1 else ''} from earlier days not done yet "
+                     "(curie plan today shows them first)"))
+    print()
+    today_iso = time.strftime("%Y-%m-%d")
+    shown = 0
+    for day in plan.get("schedule", []):
+        if day["date"] < today_iso or not day["blocks"]:
+            continue
+        label = "today" if day["date"] == today_iso else f"{day['day']} {day['date'][5:]}"
+        print(bold(f"  {label}") + dim(f"  {day['minutes']} min"))
+        for b in day["blocks"]:
+            tick = green("✓") if planner.block_key(day, b) in done else "·"
+            print(f"    {tick} {b['activity']:<10} {b['topic']}" + dim(f"  {b['minutes']} min"))
+        shown += 1
+        if shown >= days_ahead:
+            break
+    if fresh and plan.get("kickoff"):
+        print("\n" + _wrap(plan["kickoff"]))
+
+
+def _today_blocks(plan, done):
+    """Overdue blocks first, then today's (or the next planned day's). -> [(day, block)]"""
+    out = planner.overdue(plan, done)
+    day = planner.today(plan)
+    if day:
+        out += [(day, b) for b in day["blocks"] if planner.block_key(day, b) not in done]
+    return out
+
+
+_ACTIVITY_CMD = {"learn": 'curie chat   (ask: "teach me {t}")', "quiz": 'curie quiz "{t}"',
+                 "flashcards": 'curie flashcards "{t}"', "review": 'curie quiz "{t}"',
+                 "test": "curie diagnostic"}
+
+
+def cmd_plan(a):
+    c = _curie()
+    nb = _notebook(c)
+    _watch(c, a.quiet)
+    what = (a.what or ["show"])
+    verb, rest = what[0].lower(), " ".join(what[1:])
+    plan, done, row = planner.current(c, nb)
+    try:
+        if verb in ("new", "rebuild", "make", "build") or (verb == "show" and plan is None):
+            print(dim("reading this notebook's topics and your quiz history…"))
+            view = getattr(c.llm.on_event, "__self__", None)
+            if view:
+                view.begin()
+            plan = planner.build(c, nb, exam=a.exam, days=a.days, minutes=a.minutes, notes=not a.no_notes)
+            if view:
+                view.end()
+            done = planner.current(c, nb)[1]
+            _show_plan(plan, done, fresh=True)
+            print(dim(f"\nsaved: {config.GENERATED}/Study plan.md"))
+            return
+        if verb == "show":
+            _show_plan(plan, done, days_ahead=a.days_ahead)
+            return
+        if verb == "today":
+            todo = _today_blocks(plan, done)
+            if not todo:
+                print(green("Nothing left for today. ") + dim("curie plan shows the days ahead."))
+                return
+            for i, (day, b) in enumerate(todo, 1):
+                late = day["date"] < time.strftime("%Y-%m-%d")
+                print(f"  {i}. {bold(b['activity'])} {b['topic']}" + dim(f"  {b['minutes']} min")
+                      + (yellow("  (from " + day["date"][5:] + ")") if late else ""))
+                print(dim("     " + _ACTIVITY_CMD.get(b["activity"], "curie chat").format(t=b["topic"])))
+            print(dim("\n  Mark one done: curie plan done <number>   (or: curie plan done all)"))
+            return
+        if verb == "done":
+            todo = _today_blocks(plan, done)
+            if not todo:
+                print("Nothing open today.")
+                return
+            picks = range(1, len(todo) + 1) if rest.strip() in ("", "all") else \
+                [int(x) for x in rest.replace(",", " ").split() if x.isdigit()]
+            for i in picks:
+                if 1 <= i <= len(todo):
+                    day, b = todo[i - 1]
+                    done.append(planner.block_key(day, b))
+                    print(green("  ✓ ") + f"{b['activity']} {b['topic']}")
+            c.store.set_plan_done(row["id"], done)
+            planner.write_markdown(nb, plan, done)
+            return
+        if verb in ("drop", "exclude", "remove"):
+            hit = planner.exclude(c, nb, rest)
+            print(f"Dropped {bold(hit)} from this notebook's plan for good. Rebuilding…")
+            plan = planner.build(c, nb, exam=plan.get("exam_date") if plan else None,
+                                 days=a.days, minutes=a.minutes, notes=not a.no_notes)
+            _show_plan(plan, planner.current(c, nb)[1])
+            return
+        sys.exit("curie plan [show | new | today | done <n> | drop <topic>]")
+    except planner.PlanError as e:
+        print(red(str(e)))
+    except NoModel as e:
+        print(red(f"No model answered: {e}"))
+
+
+def cmd_diagnostic(a):
+    c = _curie()
+    nb = _notebook(c)
+    _watch(c, a.quiet)
+    print(dim("One question on each topic this notebook teaches. Your answers decide the plan."))
+    q = _quiz(c, "", 0, "medium", a.debug, make=lambda: planner.diagnostic(c, nb, per_topic=a.per_topic),
+              kind="diagnostic")
+    if not q:
+        return
+    print(dim("\nrebuilding your study plan from that…"))
+    try:
+        plan = planner.build(c, nb, exam=a.exam, days=a.days, minutes=a.minutes)
+        _show_plan(plan, planner.current(c, nb)[1], fresh=True)
+    except (planner.PlanError, NoModel) as e:
+        print(red(str(e)))
+
+
+# ── flashcards ──────────────────────────────────────────────────────────────
+def cmd_flashcards(a):
+    c = _curie()
+    nb = _notebook(c)
+    _watch(c, a.quiet)
+    topic = " ".join(a.topic)
+    print(dim(f"\nwriting {a.n} flashcards{' on ' + topic if topic else ''}…"))
+    view = getattr(c.llm.on_event, "__self__", None)
+    if view:
+        view.begin()
+    try:
+        deck = fcmod.generate(c, topic, a.n)
+    except (ValueError, NoModel) as e:
+        if view:
+            view.end()
+        print(red(str(e)))
+        return
+    if view:
+        view.end()
+    known = {}
+    if not a.no_review:
+        print(dim("Enter to flip · then y if you knew it, n if not · q to stop"))
+        order = list(range(len(deck["cards"])))
+        again = []
+        for rnd in (order, None):
+            queue = rnd if rnd is not None else again
+            if rnd is None and again:
+                print(bold(f"\nOnce more: the {len(again)} you didn't know"))
+            for i in queue:
+                card = deck["cards"][i]
+                print("\n" + bold(f"{i + 1}. ") + _wrap(card["front"]))
+                if _ask_input(dim("   (Enter to flip)")).lower() == "q":
+                    break
+                print(green("   → ") + _wrap(card["back"], "     ").lstrip())
+                k = _ask_input("   knew it? y/n").lower()[:1]
+                if k == "q":
+                    break
+                if rnd is not None:
+                    known[i] = k == "y"
+                    if k != "y":
+                        again.append(i)
+            if rnd is None or not again:
+                break
+        if known:
+            print(bold(f"\nknew {sum(known.values())}/{len(known)}"))
+    path = fcmod.save(nb, deck, known)
+    print(dim(f"saved: {os.path.relpath(path, nb['path'])}  (+ .tsv for Anki: File → Import)"))
+
+
+# ── re-teaching a gap ───────────────────────────────────────────────────────
+def cmd_fix(a):
+    c = _curie()
+    nb = _notebook(c)
+    _watch(c, a.quiet)
+    if a.id:
+        gap = c.store.misconception(a.id)
+        if not gap or gap["resolved_at"] is not None:
+            sys.exit(f"No open gap #{a.id}. See them with: curie gaps")
+    else:
+        open_ = c.store.open_misconceptions(limit=200)
+        if not open_:
+            print("No open gaps — nothing to fix.")
+            return
+        # The one with the strongest hold, this notebook's first.
+        open_.sort(key=lambda g: (g["notebook_id"] != nb["id"], -Store.strength(g), -g["seen"]))
+        gap = open_[0]
+    print(bold(f"\nGap #{gap['id']}: ") + _wrap(gap["description"]))
+    state = reteach.start(c, gap)
+    qid = c.store.add_quiz(f"re-teach: {gap['description'][:60]}", [])
+    c.store.mark_quiz_kind(qid, "reteach")
+    while True:
+        tag = state["tried"][-1]
+        view = getattr(c.llm.on_event, "__self__", None)
+        if view:
+            view.begin()
+        try:
+            text = reteach.explain(c, state)
+            item = reteach.check_question(c, state, text)
+        except NoModel as e:
+            if view:
+                view.end()
+            print(red(f"No model answered: {e}"))
+            return
+        if view:
+            view.end()
+        print(dim(f"\n— {reteach.STYLE_NAME.get(tag, tag)} —\n") + _wrap(text))
+        if not item:
+            print(dim("\n(no check question came back — ask about it in curie chat)"))
+            return
+        print("\n" + bold("Check: ") + _wrap(item["question"]))
+        letters = "ABCD"[:len(item["options"])]
+        for L, o in zip(letters, item["options"]):
+            print(f"   {L}  {o}")
+        pick = _pick(letters)
+        if pick is None:
+            print(dim("stopped — the gap stays open"))
+            return
+        r = reteach.answered(c, state, item, pick, qid)
+        if r["correct"]:
+            print(green("   ✓ right") + (dim("  — " + r["explanation"]) if r["explanation"] else ""))
+            print(green(f"   gap #{gap['id']} closed.") if r["closed"] else
+                  dim(f"   one more right answer on this closes it (it'll come up in quizzes, or: curie fix {gap['id']})"))
+            return
+        print(red(f"   ✗ it's {letters[item['correct_index']]}: {r['answer']}"))
+        if r["next_tag"] is None:
+            print("\n" + _wrap(reteach.rem.exhausted_message(gap["topic"] or "")))
+            return
+        print(dim(f"   trying {reteach.STYLE_NAME.get(r['next_tag'], r['next_tag'])} instead…"))
+
+
+# ── the day's review, and what to do next ───────────────────────────────────
+def cmd_review(a):
+    c = _curie()
+    nb = _notebook(c)
+    _watch(c, a.quiet)
+    since = gapmod.start_of_today() - 86400 * max(0, a.days - 1)
+    try:
+        r = gapmod.review_day(c, since)
+    except NoModel as e:
+        print(red(f"No model answered: {e}"))
+        return
+    if not r["mistakes"]:
+        print("No mistakes on record " + ("today." if a.days == 1 else f"in the last {a.days} days."))
+        return
+    print(bold(f"\n{r['mistakes']} mistakes, ") + f"{len(r['areas'])} thing{'s' if len(r['areas']) != 1 else ''} behind them:\n")
+    lines = [f"# Review: {time.strftime('%d %b %Y')}", "", f"{r['mistakes']} mistakes.", ""]
+    for i, ar in enumerate(r["areas"], 1):
+        print(f"  {i}. {bold(ar['topic'])}")
+        print(_wrap(ar["why"], "     "))
+        print(green("     fix: ") + _wrap(ar["fix"], "          ").lstrip())
+        lines += [f"## {i}. {ar['topic']}", "", ar["why"], "", f"**Fix:** {ar['fix']}", ""]
+    path = os.path.join(nb["path"], config.GENERATED, f"Review {time.strftime('%Y-%m-%d')}.md")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    print(dim(f"\nsaved: {os.path.relpath(path, nb['path'])}"))
+
+
+def cmd_next(a):
+    c = _curie(need_model=False)
+    nb = _notebook(c)
+    plan, done, _ = planner.current(c, nb)
+    tips = []
+    if plan:
+        todo = _today_blocks(plan, done)
+        if todo:
+            day, b = todo[0]
+            tips.append((f"{b['activity']} {b['topic']} ({b['minutes']} min, from your plan)",
+                         _ACTIVITY_CMD.get(b["activity"], "curie chat").format(t=b["topic"])))
+    open_ = sorted(c.store.open_misconceptions(limit=200),
+                   key=lambda g: (g["notebook_id"] != nb["id"], -Store.strength(g), -g["seen"]))
+    if open_ and Store.strength(open_[0]) > 0.5:
+        g = open_[0]
+        tips.append((f"re-learn gap #{g['id']}: {g['description'][:70]}", f"curie fix {g['id']}"))
+    if not plan:
+        has_evidence = any(at for _q, at in c.store.quizzes_for(nb["id"]))
+        tips.append(("take the diagnostic, so the plan knows your weak spots" if not has_evidence
+                     else "make a study plan from your notes and quiz results",
+                     "curie diagnostic" if not has_evidence else "curie plan new"))
+    if not c.store.notebook_files(nb["id"]):
+        tips = [("put some notes in this notebook", "curie folder   (then drop files in)")]
+    if not tips:
+        tips.append(("you're on top of it — test yourself on something", "curie quiz"))
+    for i, (what, how) in enumerate(tips[:3], 1):
+        print(f"  {i}. {what}\n     " + dim(how))
+
+
+# ── web ─────────────────────────────────────────────────────────────────────
+def _web(c, query, add=0):
+    if not query:
+        print("What should I search for?")
+        return
+    try:
+        results = web.search(c.cfg, query)
+    except web.WebError as e:
+        print(red(str(e)))
+        return
+    if not results:
+        print("Nothing found.")
+        return
+    for i, r in enumerate(results, 1):
+        print(f"  {i}. {bold(r['title'])}\n     {dim(r['url'])}")
+    if not add:
+        return
+    nb = nbmod.current(c.cfg, c.store)
+    for r in results[:add]:
+        try:
+            page = web.read(c.cfg, r["url"])
+        except web.WebError as e:
+            print(red(f"  ✗ {e}"))
+            continue
+        if nb is None:                       # no notebook: the old way, straight into the database
+            res = library.add_text(c, f"{page['title']} [web]", page["text"], origin=page["url"])
+            print((green("  + ") if res["status"] == "added" else dim("  = ")) + f"{page['title']}"
+                  + (f"  {res.get('chunks')} passages" if res["status"] == "added" else "  already added"))
+            continue
+        # A notebook: the page becomes a Markdown file in its folder, like anything you drop in.
+        fname = (nbmod._safe_name(page["title"])[:70] or "web page") + " [web].md"
+        path = os.path.join(nb["path"], fname)
+        if os.path.exists(path):
+            print(dim(f"  = {fname}  already in the notebook"))
+            continue
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(f"# {page['title']}\n\nSource: {page['url']}\n\n{page['text']}\n")
+    if nb is not None:
+        _sync(c, nb)
+
+
+def cmd_web(a):
+    c = _curie()
+    _notebook(c)
+    _web(c, " ".join(a.query), add=a.add)
+
+
+# ── entry ───────────────────────────────────────────────────────────────────
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="curie", description="Curie, the study tutor, in your terminal.",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog=__doc__.split("\n", 2)[2])
+    sub = ap.add_subparsers(dest="cmd")
+
+    s = sub.add_parser("setup", help="choose local models or your own API keys")
+    s.add_argument("--provider", choices=list(config.PRESETS))
+    s.add_argument("--base-url")
+    s.add_argument("--small")
+    s.add_argument("--large")
+    s.add_argument("--embed")
+    s.add_argument("--key", help="API key (better: set the provider's environment variable)")
+    s.add_argument("--add", action="store_true", help="append to the chain instead of replacing it")
+    s.add_argument("--web-url")
+    s.add_argument("--web-key")
+    s.set_defaults(fn=cmd_setup)
+
+    sub.add_parser("doctor", help="check that everything is working").set_defaults(fn=cmd_doctor)
+
+    s = sub.add_parser("new", help="make a notebook (a folder in ~/Curie for your files)")
+    s.add_argument("name", nargs="*")
+    s.add_argument("--no-finder", action="store_true", help="don't open the folder in Finder")
+    s.set_defaults(fn=cmd_new)
+
+    sub.add_parser("notebooks", help="list your notebooks").set_defaults(fn=cmd_notebooks)
+
+    s = sub.add_parser("open", help="switch to another notebook")
+    s.add_argument("name", nargs="+")
+    s.set_defaults(fn=cmd_open)
+
+    sub.add_parser("folder", help="show the open notebook's folder").set_defaults(fn=cmd_folder)
+
+    s = sub.add_parser("add", help="copy files or folders into the open notebook")
+    s.add_argument("paths", nargs="+")
+    s.set_defaults(fn=cmd_add)
+
+    sub.add_parser("sources", help="what's in the open notebook").set_defaults(fn=cmd_sources)
+
+    s = sub.add_parser("search", help="show the passages a question would use")
+    s.add_argument("query")
+    s.add_argument("-k", type=int, default=6)
+    s.set_defaults(fn=cmd_search)
+
+    for name, fn, h in (("ask", cmd_ask, "ask one question"), ("chat", cmd_chat, "have a conversation")):
+        s = sub.add_parser(name, help=h)
+        if name == "ask":
+            s.add_argument("question", nargs="+")
+        s.add_argument("--debug", action="store_true")
+        s.add_argument("--quiet", action="store_true", help="don't show the live steps")
+        s.set_defaults(fn=fn)
+
+    s = sub.add_parser("quiz", help="a quiz from your notes")
+    s.add_argument("topic", nargs="*")
+    s.add_argument("-n", type=int, default=5)
+    s.add_argument("--difficulty", choices=quizmod.DIFFICULTY, default="medium")
+    s.add_argument("--debug", action="store_true")
+    s.add_argument("--quiet", action="store_true", help="don't show the live steps")
+    s.set_defaults(fn=cmd_quiz)
+
+    s = sub.add_parser("plan", help="your study plan: show | new | today | done <n> | drop <topic>")
+    s.add_argument("what", nargs="*")
+    s.add_argument("--exam", help="exam date, YYYY-MM-DD: plan to it, last day a mock (needs the diagnostic)")
+    s.add_argument("--days", type=int, default=14, help="length of the plan (default 14; an exam date overrides)")
+    s.add_argument("--minutes", type=int, default=60, help="minutes a day (default 60)")
+    s.add_argument("--days-ahead", type=int, default=7, help="how many days of the schedule to show")
+    s.add_argument("--no-notes", action="store_true", help="skip the model's one-line note per topic")
+    s.add_argument("--quiet", action="store_true", help="don't show the live steps")
+    s.set_defaults(fn=cmd_plan)
+
+    s = sub.add_parser("diagnostic", help="one question per topic; builds your plan from the results")
+    s.add_argument("--per-topic", type=int, default=1)
+    s.add_argument("--exam", help="exam date for the plan it builds, YYYY-MM-DD")
+    s.add_argument("--days", type=int, default=14)
+    s.add_argument("--minutes", type=int, default=60)
+    s.add_argument("--debug", action="store_true")
+    s.add_argument("--quiet", action="store_true", help="don't show the live steps")
+    s.set_defaults(fn=cmd_diagnostic)
+
+    s = sub.add_parser("flashcards", help="flashcards from your notes, reviewed here, saved for Anki")
+    s.add_argument("topic", nargs="*")
+    s.add_argument("-n", type=int, default=10)
+    s.add_argument("--no-review", action="store_true", help="just write and save them")
+    s.add_argument("--quiet", action="store_true", help="don't show the live steps")
+    s.set_defaults(fn=cmd_flashcards)
+
+    s = sub.add_parser("fix", help="re-teach a gap until it lands (three styles, checked each time)")
+    s.add_argument("id", nargs="?", type=int)
+    s.add_argument("--quiet", action="store_true", help="don't show the live steps")
+    s.set_defaults(fn=cmd_fix)
+
+    s = sub.add_parser("review", help="today's mistakes, grouped into what's behind them, with fixes")
+    s.add_argument("--days", type=int, default=1, help="look back this many days (default: today)")
+    s.add_argument("--quiet", action="store_true", help="don't show the live steps")
+    s.set_defaults(fn=cmd_review)
+
+    sub.add_parser("next", help="what to do now: your plan, your strongest gap").set_defaults(fn=cmd_next)
+
+    s = sub.add_parser("gaps", help="your misconceptions")
+    s.add_argument("--all", action="store_true")
+    s.add_argument("--resolve", type=int)
+    s.set_defaults(fn=cmd_gaps)
+
+    s = sub.add_parser("web", help="search the web and add pages to your notes")
+    s.add_argument("query", nargs="+")
+    s.add_argument("--add", type=int, default=0, help="add the top N pages to your notes")
+    s.set_defaults(fn=cmd_web)
+
+    a = ap.parse_args(argv)
+    if not getattr(a, "fn", None):
+        ap.print_help()
+        return 0
+    try:
+        a.fn(a)
+    except KeyboardInterrupt:
+        print()
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

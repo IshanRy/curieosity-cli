@@ -1,0 +1,155 @@
+"""Where Curie keeps its settings and data on this machine, and how it is set up.
+
+Three ways to run, picked once in `curie setup`:
+
+  local  Models on this machine (Ollama, llama.cpp, LM Studio). No account,
+         no keys, nothing leaves the computer except web search, if switched on.
+  keys   Your own API keys (Groq, Gemini, OpenAI, OpenRouter, or any
+         OpenAI-compatible endpoint). No account; keys stay on this machine.
+  cloud  Curieosity's hosted models, behind a Firebase sign-in. NOT BUILT YET:
+         it needs a device-login page on the website. Choosing it says so.
+
+Everything Curie keeps for itself lives in ~/.curie (override with CURIE_HOME):
+  config.json   this file's settings (mode 600 — it can hold API keys)
+  curie.db      your notes, chats, quizzes and misconceptions (SQLite)
+  models/       the local embedding model, downloaded once (~67 MB)
+
+Your notebooks are ordinary folders in ~/Curie (override with CURIE_NOTEBOOKS):
+  ~/Curie/<notebook>/            drop your files here; Curie reads them itself
+  ~/Curie/<notebook>/generated/  what Curie makes for you: quizzes, as Markdown
+
+Keys can also come from the environment (GROQ_API_KEY, GEMINI_API_KEY,
+OPENAI_API_KEY, OPENROUTER_API_KEY, FIRECRAWL_API_KEY); the environment wins,
+so a key never has to be written to disk at all.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import stat
+
+HOME = os.path.expanduser(os.environ.get("CURIE_HOME") or "~/.curie")
+CONFIG_PATH = os.path.join(HOME, "config.json")
+DB_PATH = os.path.join(HOME, "curie.db")
+MODELS_DIR = os.path.join(HOME, "models")
+NOTEBOOKS_DIR = os.path.expanduser(os.environ.get("CURIE_NOTEBOOKS") or "~/Curie")
+GENERATED = "generated"            # the subfolder of each notebook Curie writes into
+
+# The local embedder: runs on this machine through fastembed (ONNX, no PyTorch,
+# native on Apple Silicon). BGE-small: 384 dimensions, ~67 MB, English.
+LOCAL_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
+
+# Each preset is an OpenAI-compatible endpoint plus sensible model names for
+# the two tiers the pipeline uses:
+#   small  routing, reviewing, spotting misconceptions (short prompts, short output)
+#   large  the tutor's reply and quiz writing (the work a student reads)
+# The local defaults are deliberately the smallest models that follow the
+# tutor's long prompt at all; bigger is better if the machine has the memory.
+PRESETS = {
+    "ollama": {
+        "kind": "ollama", "base_url": "http://localhost:11434",
+        "small": "qwen3:4b", "large": "gpt-oss:20b", "embed": "nomic-embed-text",
+        "num_ctx": 16384,
+    },
+    "llamacpp": {
+        "kind": "openai", "base_url": "http://localhost:8080/v1",
+        "small": "local", "large": "local", "embed": "",
+    },
+    "lmstudio": {
+        "kind": "openai", "base_url": "http://localhost:1234/v1",
+        "small": "local-model", "large": "local-model", "embed": "",
+    },
+    "groq": {
+        "kind": "openai", "base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY",
+        "small": "openai/gpt-oss-20b", "large": "openai/gpt-oss-120b", "embed": "",
+    },
+    "gemini": {
+        "kind": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "key_env": "GEMINI_API_KEY",
+        "small": "gemini-3.5-flash-lite", "large": "gemini-3.6-flash",
+        "embed": "gemini-embedding-001",
+    },
+    "openai": {
+        "kind": "openai", "base_url": "https://api.openai.com/v1", "key_env": "OPENAI_API_KEY",
+        "small": "gpt-5-mini", "large": "gpt-5", "embed": "text-embedding-3-small",
+    },
+    "openrouter": {
+        "kind": "openai", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY",
+        "small": "openai/gpt-oss-20b", "large": "openai/gpt-oss-120b", "embed": "",
+    },
+}
+LOCAL_PRESETS = ("ollama", "llamacpp", "lmstudio")
+
+DEFAULTS = {
+    "mode": "",                    # local | keys | cloud ("" = not set up yet)
+    # Tried in order; a provider that is down, rate-limited or refuses the
+    # request hands the call to the next one.
+    "providers": [],
+    "web": {
+        # Firecrawl: the hosted API with your key, or your own instance
+        # (self-hosted needs no key — set base_url to it, e.g. http://localhost:3002).
+        # Empty = off, until `curie setup` switches it on.
+        "base_url": "",
+        "key": "",
+    },
+    # Teach only from the notes (True), or fill gaps from general knowledge the
+    # way the web app does by default (False).
+    "notes_only": False,
+    "language": "",                # "" = answer in the language the student writes in
+    # Who turns passages into vectors for search-by-meaning:
+    #   local     fastembed on this machine (default) — free, offline after one download
+    #   provider  the first provider in the chain with an `embed` model
+    #   none      keyword search only
+    "embedder": {"kind": "local", "model": LOCAL_EMBED_MODEL},
+    "notebook": "",                # path of the notebook in use ("" = none yet)
+}
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load() -> dict:
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as fh:
+            return _merge(DEFAULTS, json.load(fh))
+    except FileNotFoundError:
+        return copy.deepcopy(DEFAULTS)
+
+
+def save(cfg: dict) -> None:
+    os.makedirs(HOME, exist_ok=True)
+    tmp = CONFIG_PATH + ".tmp"
+    # Owner-only BEFORE anything is written: the file can hold API keys.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(cfg, fh, indent=2)
+    os.replace(tmp, CONFIG_PATH)
+
+
+def provider(name: str, **over) -> dict:
+    """A provider entry built from a preset, with any field overridden."""
+    if name not in PRESETS:
+        raise KeyError(f"unknown provider {name!r} (known: {', '.join(PRESETS)})")
+    p = dict(PRESETS[name], name=name, key="")
+    p.update({k: v for k, v in over.items() if v is not None})
+    return p
+
+
+def key_for(p: dict) -> str:
+    """The provider's API key: the environment first, then the config file."""
+    env = p.get("key_env")
+    return (os.environ.get(env, "") if env else "") or str(p.get("key") or "")
+
+
+def web_key(cfg: dict) -> str:
+    return os.environ.get("FIRECRAWL_API_KEY", "") or str((cfg.get("web") or {}).get("key") or "")
+
+
+def web_url(cfg: dict) -> str:
+    return (os.environ.get("FIRECRAWL_API_URL", "")
+            or str((cfg.get("web") or {}).get("base_url") or "")).rstrip("/")

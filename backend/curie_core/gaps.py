@@ -1,0 +1,185 @@
+"""Gaps (misconceptions): recording them well, closing them carefully, and the day's review.
+
+Ported from the web app's /api/misconceptions/* and /api/overnight, minus the accounts.
+
+RECORDING (record)
+  A new gap is checked against every gap already on file, open OR resolved, by
+  any one of three tests:
+    · meaning   cosine >= 0.75 between their embeddings (the local embedder), the
+                web app's _MISCON_DEDUP_THRESH
+    · words     grading._same_gap, the word-overlap test
+    · topic     same topic and >= 0.2 word overlap — inside one topic, two gaps that
+                share content words are the same gap written down twice
+  A match is counted again instead of filed again. A match that had been RESOLVED
+  is re-opened: the gap coming back is the most important thing this table records.
+
+CLOSING (credit_matching)
+  A right answer counts toward closing a gap only once something has read both
+  sentences. Word overlap proposes candidates (it over-matches on purpose); the
+  small model confirms with the web app's _GAP_MATCH_PROMPT. With no model it
+  falls back to the strict end of the overlap. Two confirmed right answers close it.
+
+NAMING (diagnose)
+  A wrong quiz answer used to be filed as "Picked X for: <question>" — a label,
+  not a belief, which is the bug the web app fixed with _DIAGNOSE_SYSTEM_PROMPT.
+  Now the small model names the faulty belief and how it led to that answer.
+
+THE DAY'S REVIEW (review_day)
+  Every mistake since a time, grouped into the fewest underlying weaknesses with a
+  fix for each (the web app's _OVERNIGHT_SYSTEM).
+"""
+from __future__ import annotations
+
+import json
+import math
+import time
+
+import prompts
+
+from .grading import _gap_overlap, _same_gap
+
+DEDUP = 0.75
+
+
+def _cos(a, b) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def _same_topic(a, b) -> bool:
+    a, b = str(a or "").strip().lower(), str(b or "").strip().lower()
+    return bool(a) and bool(b) and (a == b or a in b or b in a)
+
+
+def record(curie, description: str, correction: str = "", origin: str = "chat",
+           topic: str = "", why: str = "") -> dict:
+    """File a gap, or count it again if it's one already on record (re-opening it if it
+    had been resolved). -> {id, description, new, reopened}"""
+    store, llm = curie.store, curie.llm
+    model = llm.embed_model()
+    vec = None
+    if model:
+        got = llm.embed([description])
+        vec = got[0] if got else None
+    for g in store.all_misconceptions():                 # open ones first
+        near = False
+        if vec and g["embedding"] and g["embed_model"] == model:
+            try:
+                near = _cos(vec, json.loads(g["embedding"])) >= DEDUP
+            except (TypeError, ValueError):
+                near = False
+        same = (near or _same_gap(g["description"], description)
+                or (_same_topic(g["topic"], topic) and _gap_overlap(g["description"], description) >= 0.2))
+        if not same:
+            continue
+        reopened = g["resolved_at"] is not None
+        store.bump_misconception(g["id"], reopen=reopened)
+        return {"id": g["id"], "description": g["description"], "new": False, "reopened": reopened}
+    mid = store.add_misconception(description, correction, topic, origin, why=why,
+                                  embedding=vec, embed_model=model if vec else "")
+    return {"id": mid, "description": description, "new": True, "reopened": False}
+
+
+def matches(curie, about: str, candidates: list) -> list:
+    """Ids of the gaps in `candidates` (rows) that name the same misunderstanding as
+    `about`. Word overlap proposes, the small model confirms."""
+    proposed = [g for g in candidates if _same_gap(f"{g['description']} {g['topic']}", about)]
+    if not proposed:
+        return []
+    strict = [g["id"] for g in proposed if _same_gap(g["description"], about, thresh=0.6)]
+    listing = "\n".join(f"[{i}] {g['description'][:200]}" for i, g in enumerate(proposed))
+    try:
+        v = curie.llm.json("gap_match", "small", [
+            {"role": "system", "content": prompts.get("_GAP_MATCH_PROMPT")},
+            {"role": "user", "content": f"Reference: {about[:300]}\n\nCandidates:\n{listing}"}],
+            max_tokens=120, temperature=0.0)
+    except Exception:  # noqa: BLE001 — no model: err towards leaving gaps open
+        return strict
+    same = v.get("same") if isinstance(v, dict) else None
+    if not isinstance(same, list):
+        return strict
+    out = []
+    for x in same:
+        try:
+            i = int(x)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= i < len(proposed):
+            out.append(proposed[i]["id"])
+    return out
+
+
+def credit_matching(curie, about: str) -> list:
+    """A right answer about `about`: credit the open gaps it really is about.
+    -> descriptions of the gaps that closed."""
+    closed = []
+    open_ = curie.store.open_misconceptions(limit=200)
+    for mid in matches(curie, about, open_):
+        if curie.store.credit_misconception(mid):
+            row = curie.store.misconception(mid)
+            closed.append(row["description"] if row else str(mid))
+    return closed
+
+
+def diagnose(curie, item: dict, chosen: str) -> dict:
+    """Name the belief behind one wrong multiple-choice answer.
+    -> {gap, why} (falls back to a plain description if no model answers)."""
+    fallback = {"gap": f"Picked “{chosen}” for: {item['question']}", "why": ""}
+    q = {"id": 1, "question": item["question"], "options": item.get("options", []),
+         "your_answer": chosen, "correct_answer": item.get("answer", ""),
+         "difficulty": item.get("difficulty", "")}
+    try:
+        v = curie.llm.json("diagnose", "small", [
+            {"role": "system", "content": prompts.get("_DIAGNOSE_SYSTEM_PROMPT")},
+            {"role": "user", "content": "Questions they got wrong:\n" + json.dumps([q], ensure_ascii=False)}],
+            max_tokens=350, temperature=0.2)
+    except Exception:  # noqa: BLE001
+        return fallback
+    ds = v.get("diagnoses") if isinstance(v, dict) else None
+    if not isinstance(ds, list) or not ds or not isinstance(ds[0], dict):
+        return fallback
+    gap = " ".join(str(ds[0].get("gap") or "").split())[:240]
+    why = " ".join(str(ds[0].get("why") or "").split())[:700]
+    if len(gap) < 8 or gap.endswith("?"):
+        return fallback
+    return {"gap": gap, "why": why}
+
+
+def review_day(curie, since: float) -> dict:
+    """Group every mistake since `since` into its underlying weaknesses.
+    -> {mistakes, areas: [{topic, why, fix}]}"""
+    rows = curie.store.attempts_since(since)
+    wrong = []
+    for a in rows:
+        if a["correct"]:
+            continue
+        try:
+            items = {it["id"]: it for it in json.loads(a["items"] or "[]")}
+        except (TypeError, ValueError):
+            items = {}
+        it = items.get(a["item"]) or {}
+        wrong.append(f"- Q: {it.get('question', '?')[:200]} | they answered: {a['answer'][:120]}"
+                     f" | correct: {str(it.get('answer', '?'))[:120]}")
+    for g in curie.store.open_misconceptions(limit=200):
+        if (g["last_seen_at"] or g["created_at"] or 0) >= since and g["origin"] == "chat":
+            wrong.append(f"- said in chat: {g['description'][:200]}")
+    if not wrong:
+        return {"mistakes": 0, "areas": []}
+    v = curie.llm.json("day_review", "small", [
+        {"role": "system", "content": prompts.get("_OVERNIGHT_SYSTEM")},
+        {"role": "user", "content": "Today's mistakes:\n" + "\n".join(wrong[:60])}],
+        max_tokens=700, temperature=0.2)
+    areas = []
+    for a in (v.get("areas") if isinstance(v, dict) else None) or []:
+        if isinstance(a, dict) and str(a.get("topic") or "").strip():
+            areas.append({k: " ".join(str(a.get(k) or "").split())[:240] for k in ("topic", "why", "fix")})
+    return {"mistakes": len(wrong), "areas": areas[:5]}
+
+
+def start_of_today() -> float:
+    t = time.localtime()
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))

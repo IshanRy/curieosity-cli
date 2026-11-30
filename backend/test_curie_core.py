@@ -1,0 +1,530 @@
+"""End-to-end tests for curie_core (the local CLI's engine), against a fake model server.
+
+    python backend/test_curie_core.py
+
+No network, no real model: a small HTTP server stands in for both an
+OpenAI-compatible endpoint and Ollama's native API, and answers each agent the
+way a well-behaved model would — so this tests the plumbing (routing, fallback,
+retrieval, review, memory, quizzes, storage), not the models' judgement.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+TMP = tempfile.mkdtemp(prefix="curie-test-")
+os.environ["CURIE_HOME"] = TMP
+os.environ["CURIE_NOTEBOOKS"] = os.path.join(TMP, "notebooks")   # never your real ~/Curie
+os.environ["CURIE_EMBEDDER"] = "provider"   # the fake server's embeddings, never a model download
+
+from curie_core import config, ingest, library, quiz, retrieve  # noqa: E402
+from curie_core.providers import LLM, NoModel  # noqa: E402
+from curie_core.store import Store  # noqa: E402
+from curie_core.tutor import Curie, _might_assert  # noqa: E402
+
+FAILS = []
+
+
+def check(name, cond):
+    print(("  ok   " if cond else "  FAIL ") + name)
+    if not cond:
+        FAILS.append(name)
+
+
+# ── the fake model ──────────────────────────────────────────────────────────
+CALLS = []
+REJECT_EXTRAS = {"on": False}
+
+
+def _vec(text):
+    v = [0.0] * 64
+    for w in re.findall(r"[a-z]+", text.lower()):
+        if len(w) > 3:
+            v[int(hashlib.md5(w.encode()).hexdigest(), 16) % 64] += 1.0
+    return v
+
+
+def _reply(messages):
+    system = messages[0]["content"] if messages and messages[0]["role"] == "system" else ""
+    user = messages[-1]["content"]
+    if "ROUTER" in system[:200]:
+        CALLS.append("router")
+        if "quiz me" in user.lower():
+            return json.dumps({"can_answer": False, "skill": "question", "target": "osmosis", "count": 3})
+        if user.strip().lower() in ("thanks", "thank you"):
+            return json.dumps({"can_answer": True, "answer": "Any time!", "skill": "documents"})
+        return json.dumps({"can_answer": False, "skill": "documents", "target": "", "language": "English"})
+    if "You review a tutor's reply" in system:
+        CALLS.append("review")
+        if "MOONS" in user:
+            return ("SUPPORTED: no\nTAUGHT: yes\nNOTE: the moons claim is not in the notes\n"
+                    "CORRECTED:\nOsmosis is water moving across a partially permeable membrane.")
+        return "SUPPORTED: yes\nTAUGHT: yes\nNOTE: fine\nCORRECTED:\nNONE"
+    if "a message a student just sent their tutor" in system:
+        CALLS.append("memory")
+        if "heavier objects fall faster" in user:
+            return json.dumps({"wrong": True, "belief": "Thinks heavier objects fall faster in a vacuum",
+                               "correction": "All objects fall at the same rate without air resistance."})
+        return json.dumps({"wrong": False, "belief": "", "correction": ""})
+    if "listing what it covers" in system:
+        CALLS.append("syllabus")
+        return json.dumps({"topics": ["Osmosis and water potential", "Enzymes and catalysis",
+                                      "Active transport"]})
+    if "You name the MISUNDERSTANDING" in system:
+        CALLS.append("diagnose")
+        return json.dumps({"diagnoses": [{"id": 1, "gap": "Thinks water moves from low to high water potential",
+                                          "why": "You have reversed the gradient: water moves down it."}]})
+    if "Two sentences each describe a mistake" in system:
+        CALLS.append("gap_match")
+        return json.dumps({"same": [0]})
+    if "You write study flashcards" in system:
+        CALLS.append("flashcards")
+        n = int(re.search(r"Write (\d+) flashcards", user).group(1))
+        return json.dumps({"cards": [{"front": f"Card {i}: which way does water move in osmosis?",
+                                      "back": "From high to low water potential."} for i in range(n)]})
+    if "re-teaching ONE idea" in system:
+        CALLS.append("explain")
+        return json.dumps({"explanation": "Water moves from high water potential to low, like a ball rolling downhill."})
+    if "study coach writing the working notes" in system:
+        CALLS.append("plan_notes")
+        return json.dumps({"strategy": "Osmosis first: everything else leans on water potential.",
+                           "notes": {"Osmosis and water potential": "Redo the potato-cylinder practical"}})
+    if "speaking FIRST" in system:
+        CALLS.append("kickoff")
+        return json.dumps({"message": "We're starting with osmosis, because it unlocks the rest."})
+    if "reviewing one student's mistakes from a single day" in system:
+        CALLS.append("day_review")
+        return json.dumps({"areas": [{"topic": "Direction of osmosis", "why": "Reverses the gradient.",
+                                      "fix": "Draw the gradient before answering."}]})
+    if "You are an exam author" in system:
+        CALLS.append("quiz")
+        n = int(re.search(r"Write (\d+)", user, re.I).group(1))
+        asked = re.findall(r"^\d+\. (.+)$", user, re.M)   # a diagnostic lists its topics
+        return json.dumps({"questions": [
+            {"question": f"Question {i} about osmosis: water moves from?",
+             "options": ["A) High water potential to low", "Low to high", "It does not move", "Only up"],
+             "correct_index": 0, "explanation": "Water moves down its water potential gradient.",
+             "description": asked[i % len(asked)] if asked else "direction of osmosis"} for i in range(n)]})
+    if "You are CurieOsity" in system:
+        CALLS.append("tutor")
+        if "STUDY MATERIAL: none" in user:
+            return json.dumps({"covered": False, "answer": "", "used_sources": []})
+        names = re.findall(r"^\[([^\]]+)\]", user, re.M)
+        ans = "Osmosis is water moving across a partially permeable membrane."
+        if "moons" in user.lower():
+            ans += " Also, Jupiter has 95 MOONS."
+        # A small local model's habits: a fenced block with a trailing comma.
+        return "```json\n" + json.dumps({"covered": True, "used_sources": names[:1], "answer": ans})[:-1] + ",}\n```"
+    CALLS.append("other")
+    return "{}"
+
+
+class Fake(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/api/tags":
+            return self._send(200, {"models": [{"name": "small:latest"}, {"name": "large"},
+                                               {"name": "emb"}]})
+        if self.path.endswith("/models"):
+            return self._send(200, {"data": []})
+        self._send(404, {})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        if self.path == "/api/chat":
+            if REJECT_EXTRAS["on"] and ("format" in body or "think" in body):
+                CALLS.append("rejected-extras")
+                return self._send(400, {"error": "unknown field"})
+            CALLS.append(f"num_ctx={body['options']['num_ctx']}")
+            return self._send(200, {"message": {"content": _reply(body["messages"])},
+                                    "prompt_eval_count": 100, "eval_count": 20})
+        if self.path == "/api/embed":
+            return self._send(200, {"embeddings": [_vec(t) for t in body["input"]]})
+        if self.path.endswith("/chat/completions"):
+            return self._send(200, {"choices": [{"message": {"content": _reply(body["messages"])}}],
+                                    "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
+        if self.path.endswith("/embeddings"):
+            return self._send(200, {"data": [{"index": i, "embedding": _vec(t)}
+                                             for i, t in enumerate(body["input"])]})
+        self._send(404, {})
+
+
+srv = HTTPServer(("127.0.0.1", 0), Fake)
+PORT = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+with socket.socket() as s:                  # a port nothing listens on
+    s.bind(("127.0.0.1", 0))
+    DEAD = s.getsockname()[1]
+
+# ── config ──────────────────────────────────────────────────────────────────
+print("config")
+cfg = config.load()
+cfg["mode"] = "local"
+cfg["providers"] = [
+    config.provider("lmstudio", base_url=f"http://127.0.0.1:{DEAD}/v1"),        # down
+    config.provider("ollama", base_url=f"http://127.0.0.1:{PORT}", small="small", large="large",
+                    embed="emb"),
+]
+config.save(cfg)
+check("config is owner-only (it can hold keys)",
+      stat.S_IMODE(os.stat(config.CONFIG_PATH).st_mode) == 0o600)
+check("config round-trips", config.load()["providers"][1]["embed"] == "emb")
+os.environ["GROQ_API_KEY"] = "env-key"
+check("an environment key wins over the file",
+      config.key_for(config.provider("groq", key="file-key")) == "env-key")
+
+# ── ingest ──────────────────────────────────────────────────────────────────
+print("ingest")
+notes = os.path.join(TMP, "notes")
+os.makedirs(os.path.join(notes, "bio"))
+with open(os.path.join(notes, "bio", "osmosis.md"), "w") as fh:
+    fh.write("# Osmosis\n\nOsmosis is the net movement of water molecules across a partially "
+             "permeable membrane, from a region of higher water potential to lower water potential.\n\n"
+             "Plant cells placed in pure water become turgid because water enters by osmosis.\n\n"
+             + "\n\n".join(f"Filler paragraph {i} about cell walls and vacuoles in plant tissue." for i in range(40)))
+with open(os.path.join(notes, "physics.txt"), "w") as fh:
+    fh.write("Gravity. In a vacuum all objects fall with the same acceleration, 9.8 m/s^2, "
+             "whatever their mass. Air resistance is what makes a feather fall slower.")
+import docx  # noqa: E402
+from pptx import Presentation  # noqa: E402
+d = docx.Document()
+d.add_paragraph("Enzymes are biological catalysts that speed up reactions without being used up.")
+t = d.add_table(rows=1, cols=2)
+t.rows[0].cells[0].text, t.rows[0].cells[1].text = "amylase", "breaks starch into sugars"
+d.save(os.path.join(notes, "enzymes.docx"))
+pr = Presentation()
+sl = pr.slides.add_slide(pr.slide_layouts[1])
+sl.shapes.title.text = "Diffusion"
+sl.placeholders[1].text = "Diffusion is the net movement of particles from high to low concentration."
+pr.save(os.path.join(notes, "diffusion.pptx"))
+with open(os.path.join(notes, "broken.pdf"), "wb") as fh:
+    fh.write(b"not a pdf")
+
+files = ingest.files_under([notes])
+check("folders are searched recursively", len(files) == 5)
+chunks = ingest.read_file(os.path.join(notes, "bio", "osmosis.md"))
+check("long notes are cut into several passages", len(chunks) >= 3)
+check("no passage is far over the target", max(len(t) for _, t in chunks) <= ingest.TARGET_CHARS * 1.6)
+check("docx tables are read", "amylase | breaks starch" in ingest.read_file(os.path.join(notes, "enzymes.docx"))[0][1])
+check("pptx slides keep their slide number", ingest.read_file(os.path.join(notes, "diffusion.pptx"))[0][0] == "slide 1")
+
+# ── library + retrieval ─────────────────────────────────────────────────────
+print("library and search")
+c = Curie(config.load(), Store(), LLM(config.load()))
+res = [library.add_file(c, f) for f in files]
+check("good files are added", sum(r["status"] == "added" for r in res) == 4)
+check("a corrupt file fails with a reason, and does not stop the folder",
+      any(r["status"] == "failed" and r["name"] == "broken.pdf" for r in res))
+check("added files are embedded", all(r.get("embedded") for r in res if r["status"] == "added"))
+check("adding the same file again is skipped",
+      library.add_file(c, os.path.join(notes, "physics.txt"))["status"] == "skipped")
+hits = retrieve.search(c.store, c.llm, "what makes a plant cell turgid", k=3)
+check("search finds the right passage", hits and "turgid" in hits[0]["text"])
+check("both searches contribute", any("keywords" in h["why"] and "meaning" in h["why"] for h in hits))
+check("an FTS-hostile query does not crash", isinstance(
+    retrieve.search(c.store, c.llm, 'AND OR "(* NEAR', k=3), list))
+check("material is labelled with its file", retrieve.as_material(hits).startswith("[osmosis.md"))
+
+# ── tutoring ────────────────────────────────────────────────────────────────
+print("tutor")
+CALLS.clear()
+r = c.ask("explain osmosis in plant cells")
+check("a turn runs router → tutor → review", CALLS[:1] == ["num_ctx=16384"] and
+      [x for x in CALLS if not x.startswith("num_ctx")] == ["router", "tutor", "review"])
+check("the reply survives a fenced, trailing-comma JSON", r["answer"].startswith("Osmosis is water"))
+check("sources are reported", r["sources"] == ["osmosis.md"])
+check("the dead provider was skipped, and the trace says why",
+      any(t.get("error", "").startswith("not reachable") for t in r["trace"]))
+check("a bare question does not spend a memory call", "memory" not in CALLS)
+check("Ollama gets a context window big enough for the prompt", "num_ctx=16384" in CALLS)
+
+r2 = c.ask("tell me about osmosis and moons", r["session_id"])
+check("an unsupported claim is replaced by the reviewer's correction",
+      "MOONS" not in r2["answer"] and r2["review"]["applied"])
+
+CALLS.clear()
+r3 = c.ask("I reckon heavier objects fall faster in a vacuum", r["session_id"])
+check("a stated belief is checked", "memory" in CALLS)
+check("a wrong belief becomes a gap", r3["gap"] and r3["gap"]["new"])
+r4 = c.ask("but surely heavier objects fall faster in a vacuum", r["session_id"])
+check("the same belief again is counted, not duplicated",
+      r4["gap"] and not r4["gap"]["new"] and len(c.store.open_misconceptions()) == 1)
+check("open gaps are given to the tutor", "heavier objects" in c.student_state())
+
+check("a small talk turn is answered by the router alone", c.ask("thanks")["answer"] == "Any time!")
+r5 = c.ask("quiz me on this")
+check("asking for practice hands over to the quiz", r5["action"] == {"type": "quiz", "topic": "osmosis", "count": 3})
+check("conversation is stored", len(c.store.recent_messages(r["session_id"], 20)) == 8)
+
+check("_might_assert: questions no, claims yes",
+      not _might_assert("what is osmosis?") and not _might_assert("ok")
+      and _might_assert("I think osmosis needs energy from ATP"))
+
+REJECT_EXTRAS["on"] = True
+CALLS.clear()
+r6 = c.ask("explain osmosis again")
+check("a server that rejects JSON mode is retried without it",
+      "rejected-extras" in CALLS and r6["answer"].startswith("Osmosis"))
+REJECT_EXTRAS["on"] = False
+
+# ── quizzes ─────────────────────────────────────────────────────────────────
+print("quiz")
+q = quiz.generate(c, "osmosis", n=3)
+check("a quiz of the size asked for", len(q["items"]) == 3)
+check("option labels the model added are stripped",
+      all(not re.match(r"^[A-D]\)", o) for it in q["items"] for o in it["options"]))
+check("the right answer is still marked right after shuffling",
+      all(it["options"][it["correct_index"]] == it["answer"] for it in q["items"]))
+qid = c.store.add_quiz(q["topic"], q["items"])
+it = q["items"][0]
+wrong = (it["correct_index"] + 1) % 4
+m = quiz.mark(c, qid, it, wrong)
+check("a wrong answer is recorded as a gap", not m["correct"] and m["gap"]["new"])
+n_open = len(c.store.open_misconceptions())
+m1 = quiz.mark(c, qid, q["items"][1], q["items"][1]["correct_index"])
+m2 = quiz.mark(c, qid, q["items"][2], q["items"][2]["correct_index"])
+check("two right answers on that gap close it",
+      m1["correct"] and m2["closed"] and len(c.store.open_misconceptions()) == n_open - 1)
+try:
+    quiz.generate(c, "xylophone chromodynamics", n=2)
+    refused = False
+except ValueError:
+    refused = True
+check("a topic the notes never mention is refused, not quizzed from the nearest notes", refused)
+
+# ── no models at all ────────────────────────────────────────────────────────
+print("failure")
+dead = Curie({"providers": [config.provider("ollama", base_url=f"http://127.0.0.1:{DEAD}")]},
+             Store(":memory:"), None)
+r7 = dead.ask("explain osmosis")
+check("when no model answers, the turn says so instead of crashing", "No model answered" in r7["answer"])
+try:
+    LLM({"providers": []}).text("x", "small", [{"role": "user", "content": "hi"}])
+    check("no providers raises NoModel", False)
+except NoModel:
+    check("no providers raises NoModel", True)
+
+# ── rate limits, read the way Groq reports them ─────────────────────────────
+print("rate limits")
+from curie_core import providers as prov  # noqa: E402
+
+
+class _Resp:
+    def __init__(self, msg, headers=None):
+        self._m, self.headers, self.text = msg, headers or {}, msg
+
+    def json(self):
+        return {"error": {"message": self._m}}
+
+
+e = prov._rate_limited(_Resp("Rate limit reached for model `openai/gpt-oss-120b` in organization `o` service tier "
+                             "`on_demand` on tokens per minute (TPM): Limit 8000, Used 7200, Requested 2400. "
+                             "Please try again in 7.66s. Need more tokens?"))
+check("a per-minute token limit is read, with its wait", "tokens per minute" in str(e)
+      and "7,200 of 8,000" in str(e) and abs(e.wait - 7.66) < 0.01 and not e.never_fits)
+e = prov._rate_limited(_Resp("Rate limit reached ... on tokens per minute (TPM): Limit 8000, Used 0, "
+                             "Requested 9174. Please try again in 1m8.8s."))
+check("a request bigger than the whole limit is flagged as never fitting", e.never_fits and "9,174" in str(e))
+e = prov._rate_limited(_Resp("Rate limit reached ... on requests per day (RPD): Limit 1000, Used 1000, "
+                             "Requested 1. Please try again in 2h1m3s.", {"retry-after": "7263"}))
+check("a daily limit says so, and is not waited out in the turn", "per day" in str(e)
+      and e.wait > prov.MAX_RATE_WAIT)
+check("durations parse", prov._duration("1m2.5s") == 62.5 and prov._duration("450ms") == 0.45
+      and prov._duration("7") == 7)
+check("rate-limit headers are read", prov._limits_from({"x-ratelimit-limit-tokens": "8000",
+      "x-ratelimit-remaining-tokens": "1200", "x-ratelimit-reset-tokens": "6.5s"})
+      == {"tpm_limit": 8000, "tpm_left": 1200, "tpm_reset": 6.5})
+seen = []
+from curie_core.steps import StepView  # noqa: E402
+import io  # noqa: E402
+buf = io.StringIO()
+sv = StepView(stream=buf)
+for ev in ({"kind": "start", "agent": "tutor", "provider": "groq", "model": "m", "in_tokens": 9000},
+           {"kind": "error", "agent": "tutor", "provider": "groq", "model": "m", "error": "too big", "detail": "x"}):
+    sv.on_event(ev)
+sv.end()
+check("the step view prints a failed step and the summary", "✗ write" in buf.getvalue()
+      and "1 failed" in buf.getvalue())
+
+# ── the command line ────────────────────────────────────────────────────────
+print("cli")
+env = dict(os.environ, CURIE_HOME=TMP, NO_COLOR="1")
+root = os.path.dirname(HERE)
+
+
+def run(*args):
+    return subprocess.run([sys.executable, os.path.join(root, "curie.py"), *args],
+                          capture_output=True, text=True, env=env, timeout=60)
+
+
+check("curie --help", run("--help").returncode == 0)
+out = run("sources").stdout
+check("with no notebook, curie sources still lists notes added the old way",
+      "osmosis.md" in out and "enzymes.docx" in out)
+out = run("doctor").stdout
+check("curie doctor reports models, notes and prompt size",
+      "ollama" in out and "sources" in out and "tutor system prompt" in out)
+
+# notebooks: a folder you drop files into, scoped search, quizzes saved in generated/
+nbroot = os.environ["CURIE_NOTEBOOKS"]
+out = run("new", "Bio", "revision", "--no-finder")
+bio = os.path.join(nbroot, "Bio revision")
+check("curie new makes the folder and its generated/ folder",
+      out.returncode == 0 and os.path.isdir(os.path.join(bio, "generated")))
+import shutil  # noqa: E402
+shutil.copytree(os.path.join(notes, "bio"), os.path.join(bio, "bio"))       # "dropped in"
+out = run("sources").stdout
+check("files dropped into the folder are picked up by themselves", "bio/osmosis.md" in out)
+out = run("add", os.path.join(notes, "enzymes.docx")).stdout
+check("curie add copies a file into the notebook",
+      os.path.exists(os.path.join(bio, "enzymes.docx")) and "enzymes.docx" in run("sources").stdout)
+check("a file read in the old library is linked, not read again", "already read" in out)
+out = run("ask", "--debug", "explain", "osmosis")
+check("curie ask answers from the notebook and shows the trace",
+      "Osmosis is water" in out.stdout and "tutor" in out.stdout and out.returncode == 0)
+out = run("search", "gravity in a vacuum").stdout
+check("search only sees the open notebook (physics.txt isn't in it)", "physics.txt" not in out)
+os.remove(os.path.join(bio, "enzymes.docx"))
+out = run("sources").stdout
+check("a file deleted from the folder is noticed", "enzymes.docx  gone from the folder" in out)
+check("and is no longer listed", "enzymes.docx" not in run("sources").stdout)
+run("new", "Physics", "--no-finder")
+shutil.copy(os.path.join(notes, "physics.txt"), os.path.join(nbroot, "Physics"))
+out = run("search", "gravity in a vacuum").stdout
+check("a second notebook has its own notes", "physics.txt" in out and "osmosis" not in out)
+out = run("notebooks").stdout
+check("curie notebooks lists both, marking the open one", "› Physics" in out and "Bio revision" in out)
+check("curie open switches by name prefix", "Bio revision" in run("open", "bio").stdout
+      and "osmosis" in run("search", "osmosis").stdout)
+out = subprocess.run([sys.executable, os.path.join(root, "curie.py"), "quiz", "osmosis", "-n", "2"],
+                     input="A\nB\n", capture_output=True, text=True, env=env, timeout=60)
+made = os.listdir(os.path.join(bio, "generated"))
+check("a quiz is saved as Markdown in generated/", out.returncode == 0 and len(made) == 1
+      and made[0].endswith(".md") and "## 1." in open(os.path.join(bio, "generated", made[0])).read())
+check("generated/ is never read back in as notes", "Quiz" not in run("sources").stdout.split("generated/")[0])
+
+# ── what came over from the web app: plans, the diagnostic, flashcards, re-teaching ──
+def feed(*args, stdin=""):
+    return subprocess.run([sys.executable, os.path.join(root, "curie.py"), *args], input=stdin,
+                          capture_output=True, text=True, env=env, timeout=90)
+
+
+out = run("plan").stdout
+check("curie plan builds a plan from the notebook's topics",
+      "Study plan" in out and "Osmosis and water potential" in out and "Enzymes and catalysis" in out)
+check("the plan is weighted by the quizzes already taken in this notebook", "% known" in out)
+check("the plan gets its notes and an opening line", "potato-cylinder" in out and "starting with osmosis" in out)
+check("the plan is saved into generated/", os.path.exists(os.path.join(bio, "generated", "Study plan.md")))
+calls_before = CALLS.count("syllabus")
+run("plan")
+check("the notebook's topics are read once and cached", CALLS.count("syllabus") == calls_before)
+out = run("plan", "today").stdout
+check("curie plan today lists what to do and how", "1." in out and "curie " in out)
+out = run("plan", "done", "1").stdout
+check("curie plan done ticks a block off", "✓" in out
+      and "[x]" in open(os.path.join(bio, "generated", "Study plan.md")).read())
+out = run("plan", "drop", "active transport").stdout
+check("curie plan drop removes a topic and it stays removed",
+      "Dropped" in out and "Active transport" not in run("plan").stdout.split("Strategy")[-1])
+run("open", "Physics")
+out = feed("plan", "new", "--exam", "2099-01-01").stdout
+check("an exam plan with no evidence asks for the diagnostic", "curie diagnostic" in out)
+run("open", "Bio")
+out = feed("diagnostic", stdin="B\nB\nB\n").stdout
+check("curie diagnostic asks one question per topic, labelled", out.count("[Osmosis and water potential]") == 1
+      and "[Enzymes and catalysis]" in out)
+check("and rebuilds the plan from the result", "rebuilding your study plan" in out and "Study plan" in out)
+check("a wrong answer is diagnosed into a real belief, not 'Picked X'",
+      "reversed the gradient" in out or "Thinks water moves" in run("gaps").stdout)
+out = run("gaps").stdout
+check("gaps show their hold and half-life", "hold" in out and "half-life" in out and "█" in out)
+check("the same belief from three questions is one gap, counted three times",
+      out.count("Thinks water moves from low to high") == 1)
+out = feed("flashcards", "osmosis", "-n", "3", stdin="\ny\n\nn\n\ny\n\ny\n").stdout
+made = os.listdir(os.path.join(bio, "generated"))
+check("curie flashcards reviews the cards and counts what you knew", "knew 2/3" in out)
+check("and saves them as Markdown and an Anki .tsv",
+      any(f.startswith("Flashcards") and f.endswith(".md") for f in made)
+      and any(f.startswith("Flashcards") and f.endswith(".tsv") for f in made))
+out = feed("fix", stdin="A\nB\nC\nD\n").stdout
+check("curie fix re-teaches the strongest gap and checks it", "Gap #" in out and "Check:" in out
+      and "ball rolling downhill" in out)
+check("a wrong check switches style; a right one credits the gap",
+      ("trying" in out) or ("✓ right" in out))
+out = run("review").stdout
+check("curie review groups today's mistakes and saves the fixes", "Direction of osmosis" in out
+      and "fix:" in out and any(f.startswith("Review ") for f in os.listdir(os.path.join(bio, "generated"))))
+out = run("next").stdout
+check("curie next suggests something to do", "1." in out and "curie " in out)
+out = feed("chat", stdin="/plan today\n/next\n/exit\n").stdout
+check("plan and next work as slash commands in chat", "curie " in out and "1." in out)
+
+# a file that failed is retried once the reader has been improved
+open(os.path.join(bio, "broken.pdf"), "wb").write(b"%PDF-1.4 not really a pdf")
+first = run("sources").stdout
+again = run("sources").stdout
+c.store.cache_put("reader_version", 1, ttl=0)          # as if it failed under the old reader
+after_upgrade = run("sources").stdout
+check("an unreadable PDF is reported once, then left quiet",
+      "broken.pdf" in first and "✗" in first and "✗ broken.pdf" not in again)
+check("after a reader upgrade, files that failed are tried again", "✗" in after_upgrade
+      and "broken.pdf" in after_upgrade)
+os.remove(os.path.join(bio, "broken.pdf"))
+from curie_core import ingest as _ing  # noqa: E402
+check("PDFs are read by pdfminer first (word spacing), pypdf second",
+      "pdfminer" in _ing._read_pdf.__code__.co_names or "_pdf_pdfminer" in _ing._read_pdf.__code__.co_names)
+
+# gap dedup and re-opening, directly
+from curie_core import gaps as gapmod  # noqa: E402
+g1 = gapmod.record(c, "Thinks the cell wall stops water entering the cell", origin="chat")
+g2 = gapmod.record(c, "Thinks the cell wall stops water entering", origin="chat")
+check("a reworded gap is counted, not filed twice", g1["new"] and not g2["new"] and g2["id"] == g1["id"])
+c.store.resolve_misconception(g1["id"])
+g3 = gapmod.record(c, "Thinks the cell wall stops water entering the cell", origin="quiz")
+check("a resolved gap that comes back is re-opened", g3["id"] == g1["id"] and g3["reopened"]
+      and c.store.misconception(g1["id"])["resolved_at"] is None)
+row = c.store.misconception(g1["id"])
+check("a gap never answered right has its full hold", Store.strength(row) == 1.0)
+c.store.credit_misconception(g1["id"])
+row = c.store.misconception(g1["id"])
+check("getting it right doubles its half-life", row["half_life_days"] == 2
+      and Store.strength(row, now=row["last_right_at"] + 2 * 86400) == 0.5)
+check("curie gaps", run("gaps", "--all").returncode == 0)
+check("curie web without setup explains itself", "isn't set up" in run("web", "osmosis").stdout)
+
+# ── the web app still sees the shared code ──────────────────────────────────
+print("shared with the web app")
+try:
+    import critic  # noqa: E402  (web-app module; not in the CLI repo)
+except ImportError:
+    critic = None
+from curie_core import review  # noqa: E402
+if critic is not None:
+    check("critic uses the shared parse_review", critic.parse_review is review.parse_review)
+
+print()
+if FAILS:
+    print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))
+    sys.exit(1)
+print("all passed (curie_core)")
