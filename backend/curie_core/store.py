@@ -298,6 +298,13 @@ class Store:
                         json.dumps(embedding) if embedding else None, embed_model or None,
                         self.notebook_id, now)).lastrowid
 
+    def set_misconception_vector(self, mid, vec, embed_model):
+        self._x("UPDATE misconceptions SET embedding = ?, embed_model = ? WHERE id = ?",
+                (json.dumps(vec), embed_model, mid))
+
+    def open_count(self) -> int:
+        return self._all("SELECT COUNT(*) AS n FROM misconceptions WHERE resolved_at IS NULL")[0]["n"]
+
     def bump_misconception(self, mid, reopen=False):
         """It came back: count it, reset the run of right answers and the half-life."""
         self._x("UPDATE misconceptions SET seen = seen + 1, right_since = 0, last_seen_at = ?, "

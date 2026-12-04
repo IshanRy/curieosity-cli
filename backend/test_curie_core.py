@@ -270,7 +270,23 @@ check("a wrong belief becomes a gap", r3["gap"] and r3["gap"]["new"])
 r4 = c.ask("but surely heavier objects fall faster in a vacuum", r["session_id"])
 check("the same belief again is counted, not duplicated",
       r4["gap"] and not r4["gap"]["new"] and len(c.store.open_misconceptions()) == 1)
-check("open gaps are given to the tutor", "heavier objects" in c.student_state())
+check("a gap related to the message is given to the tutor",
+      "heavier objects" in c.student_state("do heavier objects fall faster without air?"))
+check("an unrelated gap is left out", c.student_state("explain how enzymes work") == "")
+for i, w in enumerate(["photosynthesis needs no light", "enzymes are alive and die when heated",
+                       "ions move to the electrode with the same charge", "sound travels fastest in a vacuum",
+                       "mitochondria make glucose", "osmosis moves solute not water"]):
+    c.record_gap("Thinks " + w, origin="chat")
+st = c.student_state("why does sound need a medium? can it travel in a vacuum")
+check("with many gaps open, only the related ones are sent (at most 3)",
+      "sound travels fastest" in st and "mitochondria" not in st and st.count("\n- ") <= 3)
+check("asking about your gaps gets all of them", c.student_state(every=True).count("\n- ") == 7)
+from curie_core import gaps as _g  # noqa: E402
+c.store._x("UPDATE misconceptions SET embedding = NULL, embed_model = NULL")
+_g.relevant(c, "sound in a vacuum")
+check("gaps saved without an embedding get one the first time they're searched",
+      not c.store._all("SELECT 1 FROM misconceptions WHERE embedding IS NULL AND resolved_at IS NULL"))
+c.store._x("DELETE FROM misconceptions WHERE description NOT LIKE '%heavier%'")   # leave the tests after as they were
 
 check("a small talk turn is answered by the router alone", c.ask("thanks")["answer"] == "Any time!")
 r5 = c.ask("quiz me on this")

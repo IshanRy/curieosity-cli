@@ -69,14 +69,22 @@ class Curie:
         self.llm = llm or LLM(self.cfg)
 
     # ── the student's state, as both models are given it ────────────────────
-    def student_state(self) -> str:
-        gaps = self.store.open_misconceptions(limit=8)
-        if not gaps:
+    def student_state(self, about: str = "", every: bool = False) -> str:
+        """The open gaps that bear on `about` (see gaps.relevant), or every one (up
+        to 15) when the student asks about their gaps. "" when none apply."""
+        from . import gaps as gapmod
+        if every:
+            rows = self.store.open_misconceptions(limit=15)
+        else:
+            rows = [g for g, _ in gapmod.relevant(self, about)]
+        if not rows:
             return ""
         lines = [f"- {g['description']}" + (f" (correct idea: {g['correction']})" if g["correction"] else "")
-                 for g in gaps]
-        return ("OPEN MISCONCEPTIONS — gaps this student has demonstrated and not yet fixed:\n"
-                + "\n".join(lines))
+                 for g in rows]
+        head = ("OPEN MISCONCEPTIONS — gaps this student has demonstrated and not yet fixed:" if every else
+                "OPEN MISCONCEPTIONS RELATED TO THIS MESSAGE — gaps this student has demonstrated on "
+                "this subject and not yet fixed:")
+        return head + "\n" + "\n".join(lines)
 
     # ── one turn ────────────────────────────────────────────────────────────
     def ask(self, message: str, session_id: Optional[int] = None) -> dict:
@@ -101,7 +109,8 @@ class Curie:
     def _turn(self, message: str, recent: list) -> dict:
         turns = [{"role": "assistant" if t["role"] == "assistant" else "user",
                   "content": str(t["content"])[:700]} for t in recent[-5:]]
-        state = self.student_state()
+        last_user = next((t["content"] for t in reversed(turns) if t["role"] == "user"), "")
+        state = self.student_state(f"{message}\n{last_user}".strip())
 
         # 1. Route ──────────────────────────────────────────────────────────
         route = self.llm.json("router", "small", [
@@ -121,6 +130,8 @@ class Curie:
         if skill == "web_search":
             return {"answer": "", "skill": skill,
                     "action": {"type": "web", "query": target or message}}
+        if skill == "misconceptions":
+            state = self.student_state(every=True)   # "what are my gaps?" wants all of them
         if skill == "misconceptions" and not state:
             return {"answer": "You don't have any open gaps on record yet. They're added when you "
                               "get a quiz question wrong or say something that isn't right. "

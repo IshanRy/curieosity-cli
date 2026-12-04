@@ -24,6 +24,14 @@ NAMING (diagnose)
   not a belief, which is the bug the web app fixed with _DIAGNOSE_SYSTEM_PROMPT.
   Now the small model names the faulty belief and how it led to that answer.
 
+PICKING THE ONES THAT MATTER NOW (relevant)
+  The tutor is given the open gaps related to what you're asking about, not a
+  list of every gap: the message (plus the last turn, so "why?" keeps its
+  context) is embedded and compared with each gap's embedding. Up to RELEVANT_K
+  gaps at cosine >= RELEVANT_COS make it, or any with real word overlap when
+  there's no embedder. Gaps saved before the embedder worked are embedded on
+  first use and stored.
+
 THE DAY'S REVIEW (review_day)
   Every mistake since a time, grouped into the fewest underlying weaknesses with a
   fix for each (the web app's _OVERNIGHT_SYSTEM).
@@ -39,6 +47,9 @@ import prompts
 from .grading import _gap_overlap, _same_gap
 
 DEDUP = 0.75
+RELEVANT_K = 3          # at most this many gaps go to the tutor with a message
+RELEVANT_COS = 0.62     # how close a gap must be to the message (BGE-small; tune per embedder)
+RELEVANT_WORDS = 0.15   # word overlap that counts on its own (no embedder, or very literal matches)
 
 
 def _cos(a, b) -> float:
@@ -82,6 +93,40 @@ def record(curie, description: str, correction: str = "", origin: str = "chat",
     mid = store.add_misconception(description, correction, topic, origin, why=why,
                                   embedding=vec, embed_model=model if vec else "")
     return {"id": mid, "description": description, "new": True, "reopened": False}
+
+
+def relevant(curie, text: str, k: int = RELEVANT_K) -> list:
+    """The open gaps most related to `text`, best first. -> [(row, score)]"""
+    open_ = curie.store.open_misconceptions(limit=500)
+    if not open_ or not str(text or "").strip():
+        return []
+    llm, store = curie.llm, curie.store
+    model = llm.embed_model()
+    qv = None
+    if model:
+        got = llm.embed([text[:2000]], query=True)
+        qv = got[0] if got else None
+    if qv:   # gaps without a vector from this embedder get one now, once
+        missing = [g for g in open_ if not g["embedding"] or g["embed_model"] != model]
+        if missing:
+            vecs = llm.embed([g["description"] for g in missing])
+            if vecs and len(vecs) == len(missing):
+                for g, v in zip(missing, vecs):
+                    store.set_misconception_vector(g["id"], v, model)
+                open_ = store.open_misconceptions(limit=500)
+    scored = []
+    for g in open_:
+        words = _gap_overlap(f"{g['description']} {g['topic'] or ''}", text)
+        cos = 0.0
+        if qv and g["embedding"] and g["embed_model"] == model:
+            try:
+                cos = _cos(qv, json.loads(g["embedding"]))
+            except (TypeError, ValueError):
+                cos = 0.0
+        if cos >= RELEVANT_COS or words >= RELEVANT_WORDS:
+            scored.append((g, max(cos, words)))
+    scored.sort(key=lambda x: -x[1])
+    return scored[:k]
 
 
 def matches(curie, about: str, candidates: list) -> list:
