@@ -2,16 +2,37 @@
 
 Curie, the study tutor, in your terminal. It reads your notes, answers from them (and says when they don't cover something), checks its own answers, remembers what you get wrong, and plans your revision around it. Your notes, your API keys, everything stored on your machine. No account.
 
-The study tutor running on your own machine: your notes, your own API keys (or local models), no account.
+## Install
 
 ```bash
-pip install -r requirements-cli.txt
-pip install fastembed                 # the local embedder (search by meaning); optional but recommended
+curl -fsSL https://raw.githubusercontent.com/IshanRy/curie-cli/main/install.sh | bash
+```
+
+That installs [uv](https://docs.astral.sh/uv) if you don't have it, which brings its own Python, so it doesn't matter what's on your machine. Then it installs Curie, with the local embedder, as a `curie` command. Read [`install.sh`](install.sh) first if you like; it's short. Run it again to update. `uv tool uninstall curie-cli` removes it (your notes in `~/Curie` stay).
+
+Already have uv or pipx?
+
+```bash
+uv tool install --python 3.12 "curie-cli[embed] @ git+https://github.com/IshanRy/curie-cli"
+pipx install "curie-cli[embed] @ git+https://github.com/IshanRy/curie-cli"
+```
+
+Working on the code:
+
+```bash
+git clone https://github.com/IshanRy/curie-cli && cd curie-cli
+uv tool install --editable --python 3.12 ".[embed]"   # `curie` now runs your working copy
+# or without uv:  python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[embed]"
+```
+
+Then:
+
+```bash
 export GROQ_API_KEY=...               # or GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY
-python curie.py setup --provider groq
-python curie.py new "Chem paper 2"    # makes ~/Curie/Chem paper 2/ and opens it in Finder
+curie setup --provider groq
+curie new "Chem paper 2"              # makes ~/Curie/Chem paper 2/ and opens it in Finder
 #   ...drop your notes into that folder (pdf, docx, pptx, txt, md, html)...
-python curie.py chat
+curie chat
 ```
 
 ## Notebooks
@@ -66,8 +87,8 @@ Without fastembed installed, Curie uses your provider's embeddings if it has the
 
 ```bash
 export GROQ_API_KEY=...        # or GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY
-python curie.py setup --provider groq
-python curie.py setup --provider gemini --add   # a second provider, tried if the first fails
+curie setup --provider groq
+curie setup --provider gemini --add   # a second provider, tried if the first fails
 ```
 
 Keys set in the environment are never written to disk. A key typed into `setup` is stored in `~/.curie/config.json`, which only your user can read.
@@ -77,8 +98,8 @@ Keys set in the environment are never written to disk. A key typed into `setup` 
 ```bash
 ollama pull gpt-oss:20b        # the tutor and quizzes (~14 GB; needs ~16 GB of RAM or VRAM)
 ollama pull qwen3:4b           # routing and checking
-python curie.py setup          # choose 1, then ollama
-python curie.py doctor         # checks every model is pulled, and the context window
+curie setup          # choose 1, then ollama
+curie doctor         # checks every model is pulled, and the context window
 ```
 
 The tutor's instructions alone are about 5,000 tokens, and small models follow long instructions badly, so expect noticeably worse replies than from a provider's large model.

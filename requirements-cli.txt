@@ -1,15 +1,3 @@
-# The `curie` command-line tutor (curie.py). NOT the web app — that is requirements.txt.
-# No Flask, no Supabase, no Firebase: everything runs and is stored on this machine.
-httpx>=0.27,<1
-pdfminer.six>=20231228        # PDFs: spaces words by position, so PDFs without space characters read properly
-pypdf>=4,<8                   # PDFs: the fallback reader
-cryptography>=41              # PDFs: opening encrypted ones (most revision-site PDFs are)
-python-docx>=1.1,<2
-python-pptx>=1.0,<2
-# Optional but recommended: real token counts (vocabulary vendored, no download)
-# and faster meaning-search.
-tiktoken>=0.8.0,<1
-numpy>=1.26
-# The local embedder (search by meaning, on this machine). Installed on its own in START.md
-# so that if it has no wheel for your Python yet, everything else still installs.
-# fastembed>=0.4,<1
+# The dependency list now lives in pyproject.toml. This file is kept so older
+# instructions (`pip install -r requirements-cli.txt`) still work, from the repo folder.
+-e .[embed]

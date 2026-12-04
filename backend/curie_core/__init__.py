@@ -27,6 +27,6 @@ New, for running on your own machine:
   web          Firecrawl search/read, hosted with your key or self-hosted
   cli          the `curie` command
 
-The prompts are not copied: both apps read backend/prompts.md (prompts.py), and
+The prompts are not copied: they live in curie_core/prompts.md (read by prompts.py), and
 count tokens with backend/tokens.py.
 """
