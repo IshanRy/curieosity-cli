@@ -21,6 +21,15 @@
     curie web "query" [--add N]    search the web, add the best N pages to your notes
     curie search "query"           show which passages a question would use
 
+Finding where a bad answer came from:
+    curie trace [N] [--full]       the last run (or N back): every step, every model call, flagged
+    curie trace --call K           call K of it in full: the exact prompt sent and the exact output
+    curie trace list               recent runs
+    curie replay K [--model M]     re-send call K's exact prompt (to another model; --times 3)
+    curie eval questions.txt       run a fixed set of questions, score them, save a report
+Swap tests for one run: CURIE_SMALL=… / CURIE_LARGE=… (another model in that tier),
+CURIE_SKIP=review,router_answer,gaps (turn steps off). Traces live in ~/.curie/traces.
+
 Every message shows its steps live (route, find, write, check, remember): which
 model, tokens in and out, time, rate-limit waits, and why anything failed.
 --quiet hides them; in chat, /steps toggles them. --debug adds the full trace.
@@ -84,7 +93,12 @@ def _curie(need_model=True) -> Curie:
     if cfg.get("mode") == "cloud":
         sys.exit("Cloud mode (Curie's own models, with sign-in) isn't built yet. "
                  "Run `curie setup` and pick local models or your own keys.")
-    return Curie(cfg, Store(), LLM(cfg))
+    global _LAST
+    _LAST = Curie(cfg, Store(), LLM(cfg))
+    return _LAST
+
+
+_LAST = None
 
 
 def _watch(c, quiet=False):
@@ -407,6 +421,11 @@ def _show_turn(c, r, debug):
         print(yellow(("noted a gap: " if g["new"] else "seen this gap again: ") + g["description"]))
     if debug:
         _print_trace(r.get("trace"))
+    from . import tracefile
+    n = len(tracefile.pipeline_flags(c.last_pipeline or {})) + sum(
+        len(tracefile.call_flags(x)) for x in r.get("trace") or [])
+    if n:
+        print(red(f"⚑ {n} thing{'s' if n != 1 else ''} looked off in that turn — `curie trace` to see"))
     return r.get("action")
 
 
@@ -994,6 +1013,188 @@ def cmd_web(a):
 
 
 # ── entry ───────────────────────────────────────────────────────────────────
+# ── finding where a bad answer came from ────────────────────────────────────
+def cmd_trace(a):
+    from . import tracefile
+    if a.which == "list":
+        files = tracefile.recent(25)
+        if not files:
+            print("No traces yet — run `curie ask` or anything else that uses a model.")
+        for i, f in enumerate(files, 1):
+            try:
+                with open(f, encoding="utf-8") as fh:
+                    d = __import__("json").load(fh)
+            except (OSError, ValueError):
+                continue
+            n = len(tracefile.pipeline_flags(d.get("pipeline") or {})) + sum(
+                len(tracefile.call_flags(c)) for c in d.get("calls") or [])
+            print(f"{i:>3}. {d.get('at')}  {d.get('label'):<10} {len(d.get('calls') or []):>2} calls  "
+                  + (red(f"{n} flag{'s' if n != 1 else ''}") if n else dim("clean")) + "  "
+                  + dim((d.get("message") or "")[:60]))
+        print(dim(f"\nfolder: {tracefile.folder()}"))
+        return
+    if a.which == "folder":
+        print(tracefile.folder())
+        return
+    try:
+        path, data = tracefile.load(a.which or "1")
+    except (FileNotFoundError, ValueError) as e:
+        sys.exit(str(e))
+    calls = data.get("calls") or []
+    if a.call is not None and not 1 <= a.call <= len(calls):
+        sys.exit(f"That run made {len(calls)} model calls; pick --call 1 to {len(calls)}.")
+    tracefile.render(data, full=a.full, only_call=a.call, red=red, dim=dim, bold=bold)
+    print(dim(f"\n{path}"))
+
+
+def cmd_replay(a):
+    from . import tracefile
+    try:
+        path, data = tracefile.load(a.trace)
+    except (FileNotFoundError, ValueError) as e:
+        sys.exit(str(e))
+    calls = data.get("calls") or []
+    if not 1 <= a.call <= len(calls):
+        sys.exit(f"That run made {len(calls)} model calls; pick 1 to {len(calls)}.")
+    old = calls[a.call - 1]
+    if not old.get("messages"):
+        sys.exit("That call has no saved prompt (it was traced before prompts were saved).")
+    c = _curie()
+    llm = c.llm
+    tier = old.get("tier") or "large"
+    if a.provider:
+        llm.chain = [p for p in llm.chain if p.get("name") == a.provider]
+        if not llm.chain:
+            sys.exit(f"No provider called {a.provider!r} in your setup.")
+    if a.model:
+        llm.chain = [dict(p, **{tier: a.model}) for p in llm.chain]
+    print(bold(f"replaying call {a.call}: {old.get('agent')}  (was {old.get('model')})"))
+    print(dim("── before " + "─" * 50))
+    print(old.get("output") or old.get("error") or "")
+    for x in tracefile.call_flags(old):
+        print(red("⚑ " + x))
+    for i in range(a.times):
+        try:
+            llm._call(old.get("agent") or "replay", tier, old["messages"],
+                      json_mode=bool(old.get("json_mode")),
+                      max_tokens=a.max_tokens or old.get("max_tokens") or 900,
+                      temperature=old.get("temperature") if a.temperature is None else a.temperature)
+        except NoModel as e:
+            sys.exit(str(e))
+        new = llm.trace[-1]
+        print(dim(f"── after #{i + 1}: {new.get('model')}  finish={new.get('finish')}  "
+                  f"{new.get('out_tokens')} tok " + "─" * 20))
+        print(new.get("output") or "")
+        for x in tracefile.call_flags(new):
+            print(red("⚑ " + x))
+    tracefile.save(llm, "replay", replayed=path, call=a.call)
+
+
+_EVAL_TEMPLATE = """# Curie eval questions. One block per question, blank line between blocks.
+#   Q:       the question, as a student would type it
+#   expect:  words or phrases a correct answer MUST contain, comma-separated
+#   avoid:   (optional) words that mean it's wrong
+#   source:  (optional) part of the file name the answer should come from
+# Lines starting with # are ignored. Write 15–25 of these from your own notes.
+
+Q: What is the half-life of a radioactive isotope?
+expect: half, nuclei, time
+source: Nuclear Physics
+
+Q: Which type of radiation is the most ionising?
+expect: alpha
+avoid: gamma is the most ionising
+source: Nuclear Physics
+"""
+
+
+def _read_evals(path):
+    items, cur = [], {}
+    for line in open(path, encoding="utf-8").read().splitlines() + [""]:
+        t = line.strip()
+        if t.startswith("#"):
+            continue
+        if not t:
+            if cur.get("q"):
+                items.append(cur)
+            cur = {}
+            continue
+        k, _, v = t.partition(":")
+        k = k.strip().lower()
+        if k == "q":
+            cur["q"] = v.strip()
+        elif k in ("expect", "avoid"):
+            cur[k] = [x.strip().lower() for x in v.split(",") if x.strip()]
+        elif k == "source":
+            cur["source"] = v.strip().lower()
+    return items
+
+
+def cmd_eval(a):
+    from . import tracefile
+    if not os.path.exists(a.file):
+        with open(a.file, "w", encoding="utf-8") as f:
+            f.write(_EVAL_TEMPLATE)
+        print(f"Wrote a template to {a.file} — fill it with questions from your notes, then run this again.")
+        return
+    items = _read_evals(a.file)
+    if not items:
+        sys.exit("No questions in that file (each needs a `Q:` line).")
+    c = _curie()
+    _notebook(c)
+    rows = []
+    for i, it in enumerate(items, 1):
+        print(dim(f"[{i}/{len(items)}] ") + it["q"][:70])
+        r = c.ask(it["q"])
+        pl = c.last_pipeline or {}
+        ans = (r.get("answer") or "").lower()
+        names = [str(p.get("name") or "").lower() for p in pl.get("passages") or []]
+        tutor_ans = str(pl.get("tutor_answer") or "").lower()
+        row = {
+            "q": it["q"],
+            # Where did it go wrong? Each column is one stage, in pipeline order.
+            "found": (None if not it.get("source") else any(it["source"] in n for n in names)),
+            "tutor": (None if not it.get("expect") or not tutor_ans else
+                      all(e in tutor_ans for e in it["expect"])),
+            "shown": (all(e in ans for e in it.get("expect") or []) and
+                      not any(x in ans for x in it.get("avoid") or [])),
+            "missing": [e for e in it.get("expect") or [] if e not in ans],
+            "flags": tracefile.pipeline_flags(pl) + [f"{x} ({cc.get('agent')})" for cc in r.get("trace") or []
+                                                     for x in tracefile.call_flags(cc)],
+            "trace": r.get("trace_file", ""),
+        }
+        rows.append(row)
+        mark = green("✓") if row["shown"] else red("✗")
+        print(f"   {mark} " + dim("found=" + str(row["found"]) + " tutor=" + str(row["tutor"])
+                              + (f"  missing: {', '.join(row['missing'])}" if row["missing"] else "")))
+        for x in row["flags"]:
+            print(red("     ⚑ " + x))
+
+    ok = sum(r["shown"] for r in rows)
+    def rate(key):
+        v = [r[key] for r in rows if r[key] is not None]
+        return f"{sum(v)}/{len(v)}" if v else "—"
+    print(bold(f"\n{ok}/{len(rows)} answers passed") + dim(
+        f"   retrieval found the right file: {rate('found')}   tutor's own answer passed: {rate('tutor')}"))
+    out_dir = os.path.join(config.HOME, "evals")
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, time.strftime("%Y%m%d-%H%M%S") + ".md")
+    knobs = {k: v for k, v in os.environ.items() if k.startswith("CURIE_")}
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(f"# Eval {time.strftime('%Y-%m-%d %H:%M')}  ·  {os.path.basename(a.file)}\n\n")
+        f.write(f"Models: {[(p.get('name'), p.get('small'), p.get('large')) for p in c.llm.chain]}  \n")
+        f.write(f"Knobs: {knobs or 'none'}\n\n")
+        f.write(f"**{ok}/{len(rows)} passed** · right file found {rate('found')} · "
+                f"tutor's own answer passed {rate('tutor')}\n\n")
+        f.write("| # | question | found file | tutor ok | shown ok | missing | flags | trace |\n")
+        f.write("|---|---|---|---|---|---|---|---|\n")
+        for i, r in enumerate(rows, 1):
+            f.write(f"| {i} | {r['q'][:80]} | {r['found']} | {r['tutor']} | {r['shown']} | "
+                    f"{', '.join(r['missing'])} | {'; '.join(r['flags'])[:300]} | "
+                    f"{os.path.basename(r['trace'])} |\n")
+    print(dim(f"report: {out}"))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="curie", description="Curie, the study tutor, in your terminal.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1102,6 +1303,26 @@ def main(argv=None):
     s.add_argument("--add", type=int, default=0, help="add the top N pages to your notes")
     s.set_defaults(fn=cmd_web)
 
+    s = sub.add_parser("trace", help="the last run step by step, with what looks wrong flagged")
+    s.add_argument("which", nargs="?", default="1", help="1 = newest, 2 = the one before…, list, or folder")
+    s.add_argument("--call", type=int, help="show model call K in full (exact prompt and output)")
+    s.add_argument("--full", action="store_true", help="don't shorten passages and answers")
+    s.set_defaults(fn=cmd_trace)
+
+    s = sub.add_parser("replay", help="re-send one recorded model call, to the same or another model")
+    s.add_argument("call", type=int, help="the call number, from `curie trace`")
+    s.add_argument("--trace", default="1", help="which run (1 = newest)")
+    s.add_argument("--model", help="send it to this model instead")
+    s.add_argument("--provider", help="only this provider from your chain")
+    s.add_argument("--max-tokens", type=int)
+    s.add_argument("--temperature", type=float)
+    s.add_argument("--times", type=int, default=1, help="send it N times to see how much it varies")
+    s.set_defaults(fn=cmd_replay)
+
+    s = sub.add_parser("eval", help="run a fixed set of questions and score each pipeline stage")
+    s.add_argument("file", help="a questions file (made for you if it doesn't exist)")
+    s.set_defaults(fn=cmd_eval)
+
     a = ap.parse_args(argv)
     if not getattr(a, "fn", None):
         ap.print_help()
@@ -1111,6 +1332,11 @@ def main(argv=None):
     except KeyboardInterrupt:
         print()
         return 130
+    finally:
+        # Whatever ran, its model calls are kept for `curie trace` (turns save their own).
+        if _LAST is not None and a.cmd not in ("trace",):
+            from . import tracefile
+            tracefile.save(_LAST.llm, a.cmd)
     return 0
 
 

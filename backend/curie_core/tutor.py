@@ -30,6 +30,12 @@ from .store import Store
 _P = prompts.get
 
 
+def _skip(step: str) -> bool:
+    """CURIE_SKIP=review,router_answer,gaps turns pipeline steps off for a swap test."""
+    import os
+    return step in {x.strip() for x in os.environ.get("CURIE_SKIP", "").split(",")}
+
+
 def _style(notes_only: bool) -> str:
     """The rules every student-facing reply is written under (as the web app's _PROSE_STYLE)."""
     return "\n\n".join([_P("_NOTATION"), _P("_READABILITY"),
@@ -62,6 +68,8 @@ def _might_assert(message: str) -> bool:
 
 
 class Curie:
+    last_pipeline: dict = {}
+
     def __init__(self, cfg: Optional[dict] = None, store: Optional[Store] = None,
                  llm: Optional[LLM] = None):
         self.cfg = cfg if cfg is not None else config.load()
@@ -104,13 +112,17 @@ class Curie:
             self.store.add_message(sid, "assistant", out["answer"],
                                    {"sources": out["sources"], "skill": out["skill"]})
         out["trace"] = self.llm.trace[start:]
+        from . import tracefile
+        out["trace_file"] = tracefile.save(self.llm, "ask", message=message,
+                                           pipeline=self.last_pipeline, answer=out.get("answer", ""))
         return out
 
     def _turn(self, message: str, recent: list) -> dict:
         turns = [{"role": "assistant" if t["role"] == "assistant" else "user",
                   "content": str(t["content"])[:700]} for t in recent[-5:]]
         last_user = next((t["content"] for t in reversed(turns) if t["role"] == "user"), "")
-        state = self.student_state(f"{message}\n{last_user}".strip())
+        state = "" if _skip("gaps") else self.student_state(f"{message}\n{last_user}".strip())
+        pl = self.last_pipeline = {"history_turns": len(turns), "gaps_given": state}
 
         # 1. Route ──────────────────────────────────────────────────────────
         route = self.llm.json("router", "small", [
@@ -118,10 +130,13 @@ class Curie:
              + (f"\n\nSTUDENT STATE (context for your decision — never repeat it back):\n{state}"
                 if state else "")},
             *turns, {"role": "user", "content": message}], max_tokens=500, temperature=0.0) or {}
+        pl["route"] = route or "(router gave nothing readable — fell back to 'documents')"
         skill = str(route.get("skill") or "documents")
         language = self.cfg.get("language") or str(route.get("language") or "")
         target = str(route.get("target") or "")
-        if route.get("can_answer") and str(route.get("answer") or "").strip():
+        if (route.get("can_answer") and str(route.get("answer") or "").strip()
+                and not _skip("router_answer")):
+            pl["ended_at"] = "router answered by itself (small model; no notes, no review)"
             return {"answer": str(route["answer"]).strip(), "skill": skill or "chat"}
         if skill == "question":
             return {"answer": "", "skill": skill,
@@ -141,6 +156,9 @@ class Curie:
         query = f"{message} {target}".strip() if target and target.lower() not in message.lower() else message
         passages = retrieve.search(self.store, self.llm, query, k=6)
         material = retrieve.as_material(passages)
+        pl["search_query"] = query
+        pl["passages"] = [{k: p.get(k) for k in ("name", "page", "why", "score")}
+                          | {"text": p["text"]} for p in passages]
 
         # 3. Write ─────────────────────────────────────────────────────────
         notes_only = bool(self.cfg.get("notes_only"))
@@ -169,13 +187,17 @@ class Curie:
         obj = self.llm.json("tutor", "large", [
             {"role": "system", "content": system}, *turns,
             {"role": "user", "content": "\n\n".join(parts)}], max_tokens=1600, temperature=0.4)
+        pl["tutor_parsed"] = obj is not None
         if obj is None:
             raw = (self.llm.trace[-1].get("output") or "") if self.llm.trace else ""
             obj = {"answer": raw if raw and not raw.lstrip().startswith("{") else "", "covered": True}
         answer = str(obj.get("answer") or "").strip()
+        pl["tutor_answer"] = answer
+        pl["covered"] = obj.get("covered")
         # "covered": false comes with an empty answer (the prompt forbids writing
         # from general knowledge then), so an empty answer is the refusal.
         if not answer:
+            pl["ended_at"] = "tutor gave no answer (covered=false or unreadable) — canned refusal shown"
             return {"answer": "That isn't in the notes you've added, so I'd only be guessing. "
                               "Add the chapter with `curie add`, or search the web for it with "
                               "`curie web`.", "skill": skill,
@@ -187,7 +209,7 @@ class Curie:
 
         # 4. Review ────────────────────────────────────────────────────────
         review = None
-        if material:
+        if material and not _skip("review"):
             text = self.llm.text("review", "small", [
                 {"role": "system", "content": _P("_REVIEW_SYSTEM")},
                 {"role": "user", "content": f"THE STUDENT ASKED:\n{message[:300]}\n\n"
@@ -195,11 +217,14 @@ class Curie:
                                             f"SOURCE MATERIAL:\n{material[:9000]}"}],
                 max_tokens=1200, temperature=0.0)
             review = parse_review(text)
+            pl["review_raw"] = text
+            pl["review"] = review
             # As in the web app: an unsupported reply is replaced by the
             # reviewer's corrected one; with no correction it stands, flagged.
             if review and review["supported"] is False and review["corrected"]:
                 answer = review["corrected"]
                 review["applied"] = True
+                pl["ended_at"] = "REVIEWER (small model) REPLACED the tutor's answer with its own"
 
         # 5. Remember ──────────────────────────────────────────────────────
         gap = self._spot_misconception(message, answer) if _might_assert(message) else None

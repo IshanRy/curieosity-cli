@@ -419,6 +419,29 @@ check("a file read in the old library is linked, not read again", "already read"
 out = run("ask", "--debug", "explain", "osmosis")
 check("curie ask answers from the notebook and shows the trace",
       "Osmosis is water" in out.stdout and "tutor" in out.stdout and out.returncode == 0)
+out = run("trace")
+check("curie trace shows the last turn: route, passages, tutor, calls",
+      out.returncode == 0 and "pipeline" in out.stdout and "query" in out.stdout
+      and "model calls" in out.stdout and "tutor" in out.stdout)
+out = run("trace", "--call", "1")
+check("curie trace --call shows the exact prompt and output",
+      out.returncode == 0 and "── system ──" in out.stdout and "OUTPUT" in out.stdout)
+check("curie trace list", "calls" in run("trace", "list").stdout)
+out = run("replay", "2")
+check("curie replay re-sends a recorded call", out.returncode == 0 and "after #1" in out.stdout)
+out = subprocess.run([sys.executable, os.path.join(root, "curie.py"), "ask", "explain", "osmosis"],
+                     capture_output=True, text=True, timeout=60,
+                     env=dict(env, CURIE_SKIP="review", CURIE_LARGE="large"))
+check("CURIE_SKIP=review turns the reviewer off for a run",
+      out.returncode == 0 and "review" not in run("trace").stdout.split("model calls")[1])
+evf = os.path.join(TMP, "evals.txt")
+run("eval", evf)
+with open(evf, "w") as f:
+    f.write("Q: explain osmosis\nexpect: water, membrane\nsource: osmosis\n\n"
+            "Q: what is osmosis\nexpect: photosynthesis\n")
+out = run("eval", evf)
+check("curie eval scores each question by stage and writes a report",
+      out.returncode == 0 and "1/2 answers passed" in out.stdout and "report:" in out.stdout)
 out = run("search", "gravity in a vacuum").stdout
 check("search only sees the open notebook (physics.txt isn't in it)", "physics.txt" not in out)
 os.remove(os.path.join(bio, "enzymes.docx"))

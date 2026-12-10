@@ -54,6 +54,13 @@ class LLM:
     def __init__(self, cfg: Optional[dict] = None, *, timeout: float = 180.0):
         self.cfg = cfg if cfg is not None else config.load()
         self.chain = [p for p in self.cfg.get("providers") or [] if p.get("enabled", True)]
+        # Swap tests: CURIE_SMALL / CURIE_LARGE put another model in that tier for this
+        # run only (config.json is untouched), e.g. CURIE_SMALL=openai/gpt-oss-120b.
+        for tier in ("small", "large"):
+            m = os.environ.get(f"CURIE_{tier.upper()}")
+            if m:
+                self.chain = [dict(p, **{tier: m}) for p in self.chain]
+        self._saved = 0                 # how much of trace tracefile.save has written
         self.timeout = timeout
         self.trace: list = []           # one dict per call, for --debug
         self._no_extras: set = set()    # (provider, model) that rejected optional params
@@ -93,7 +100,8 @@ class LLM:
                 continue
             t0 = time.time()
             rec = {"agent": agent, "provider": name, "model": model, "tier": tier,
-                   "in_tokens": _count(messages), "messages": messages}
+                   "in_tokens": _count(messages), "messages": messages,
+                   "max_tokens": max_tokens, "temperature": temperature, "json_mode": json_mode}
             self.emit(kind="start", agent=agent, provider=name, model=model, in_tokens=rec["in_tokens"])
             out = usage = None
             for attempt in range(MAX_RATE_RETRIES + 1):
@@ -123,7 +131,10 @@ class LLM:
                        out_tokens=(usage or {}).get("completion_tokens")
                        or (_tok.count(out) if _tok else len(out) // 4),
                        billed_in=(usage or {}).get("prompt_tokens"),
-                       limits=(usage or {}).get("_limits"))
+                       limits=(usage or {}).get("_limits"),
+                       finish=(usage or {}).get("_finish"),
+                       usage={k: v for k, v in (usage or {}).items() if not k.startswith("_")},
+                       raw_len=len(out or ""))
             self.trace.append(rec)
             self.emit(kind="done", agent=agent, provider=name, model=model, ms=rec["ms"],
                       in_tokens=rec.get("billed_in") or rec["in_tokens"], out_tokens=rec["out_tokens"],
@@ -205,6 +216,7 @@ class LLM:
         choice = (data.get("choices") or [{}])[0]
         usage = dict(data.get("usage") or {})
         usage["_limits"] = _limits_from(r.headers)
+        usage["_finish"] = choice.get("finish_reason")
         return (choice.get("message") or {}).get("content") or "", usage
 
     def _ollama(self, p, model, messages, json_mode, max_tokens, temperature, extras):
@@ -221,7 +233,8 @@ class LLM:
         r.raise_for_status()
         data = r.json()
         usage = {"prompt_tokens": data.get("prompt_eval_count"),
-                 "completion_tokens": data.get("eval_count")}
+                 "completion_tokens": data.get("eval_count"),
+                 "_finish": data.get("done_reason")}
         return (data.get("message") or {}).get("content") or "", usage
 
     # ── embeddings ──────────────────────────────────────────────────────────
