@@ -173,7 +173,7 @@ class LLM:
                 if code == 429:
                     raise _rate_limited(e.response)
                 if code in (401, 403):
-                    raise _Skip(f"key refused ({code})", cool=3600)
+                    raise _Skip(_refused(code, e.response), cool=3600)
                 if code == 404:
                     raise _Skip(f"model {model!r} not found ({code})")
                 raise _Skip(f"HTTP {code}: {e.response.text[:160]}", cool=10 if code >= 500 else 0)
@@ -330,13 +330,39 @@ class LLM:
                 return f"no key (set {p['key_env']} or run `curie setup`)"
             r = httpx.get(p["base_url"].rstrip("/") + "/models", headers=headers, timeout=8)
             if r.status_code in (401, 403):
-                return f"key refused ({r.status_code})"
+                return _refused(r.status_code, r)
             r.raise_for_status()
             return "ok"
         except (httpx.ConnectError, httpx.ConnectTimeout):
             return "not reachable — is it running?"
         except Exception as e:  # noqa: BLE001
             return f"error: {str(e)[:120]}"
+
+
+def _provider_says(resp) -> str:
+    """The provider's own error message, short and on one line ("" if none)."""
+    try:
+        err = resp.json().get("error")
+        msg = err.get("message") if isinstance(err, dict) else err
+    except Exception:  # noqa: BLE001 — an HTML error page (a firewall), or nothing
+        msg = re.sub(r"<[^>]+>", " ", resp.text or "")
+    return " ".join(str(msg or "").split())[:220]
+
+
+def _refused(code: int, resp) -> str:
+    """Why a provider said no, in words — 401 and 403 mean different things."""
+    said = _provider_says(resp)
+    low = said.lower()
+    if code == 401:
+        why = "key not accepted — check it's the whole key, with no quotes or spaces around it"
+    elif "network" in low or "access denied" in low or "country" in low or "region" in low:
+        why = ("refused because of where the request comes from (network or country), not the key — "
+               "turn off any VPN or try another network")
+    elif "permission" in low or "model" in low:
+        why = "this key isn't allowed to use that model (check the project's model settings)"
+    else:
+        why = "access refused"
+    return f"{why} ({code}" + (f": {said}" if said else "") + ")"
 
 
 class _Skip(Exception):
