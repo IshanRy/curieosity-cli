@@ -276,6 +276,9 @@ class LLM:
                 if code in (401, 403):
                     raise _Skip(_refused(code, e.response), cool=3600)
                 if code == 404:
+                    if p.get("kind") == "ollama":
+                        raise _Skip(f"model {model!r} isn't downloaded — run: ollama pull {model}"
+                                    "   (`ollama list` shows what you have)")
                     raise _Skip(f"model {model!r} not found ({code})")
                 raise _Skip(f"HTTP {code}: {e.response.text[:160]}", cool=10 if code >= 500 else 0)
             except (httpx.ConnectError, httpx.ConnectTimeout):
