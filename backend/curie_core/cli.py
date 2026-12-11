@@ -159,7 +159,7 @@ def cmd_setup(a):
         return
     providers = []
     if choice == "1":
-        name = _ask_input("Which local server: ollama, llamacpp or lmstudio", "ollama")
+        name = _ask_input("Which local server: ollama, mlx, llamacpp or lmstudio", "ollama")
         pre = config.PRESETS.get(name) or sys.exit(f"unknown: {name}")
         base = _ask_input("Address", pre["base_url"])
         small = _ask_input("Small model (routing, checking)", pre["small"])

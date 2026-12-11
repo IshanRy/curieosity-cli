@@ -56,6 +56,10 @@ PRESETS = {
         "kind": "openai", "base_url": "http://localhost:8080/v1",
         "small": "local", "large": "local", "embed": "",
     },
+    "mlx": {        # mlx_lm.server on Apple Silicon: OpenAI-compatible, default port 8080
+        "kind": "openai", "base_url": "http://localhost:8080/v1",
+        "small": "default_model", "large": "default_model", "embed": "",
+    },
     "lmstudio": {
         "kind": "openai", "base_url": "http://localhost:1234/v1",
         "small": "local-model", "large": "local-model", "embed": "",
@@ -79,7 +83,7 @@ PRESETS = {
         "small": "openai/gpt-oss-20b", "large": "openai/gpt-oss-120b", "embed": "",
     },
 }
-LOCAL_PRESETS = ("ollama", "llamacpp", "lmstudio")
+LOCAL_PRESETS = ("ollama", "mlx", "llamacpp", "lmstudio")
 
 DEFAULTS = {
     "mode": "",                    # local | keys | cloud ("" = not set up yet)
