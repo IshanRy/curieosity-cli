@@ -144,7 +144,8 @@ def sync(curie, nb, on_event=None) -> list:
     events = []
 
     def emit(ev):
-        events.append(ev)
+        if ev["kind"] not in ("reading", "progress"):      # live progress isn't a result
+            events.append(ev)
         if on_event:
             on_event(ev)
 
@@ -169,7 +170,10 @@ def sync(curie, nb, on_event=None) -> list:
             continue        # unchanged (an unreadable one too: it was reported once, when it arrived)
         full = os.path.join(nb["path"], rel)
         t0 = time.time()
-        r = library.source_for_file(curie, full, origin="notebook:" + full)
+        emit({"kind": "reading", "name": rel})
+        r = library.source_for_file(curie, full, origin="notebook:" + full,
+                                    progress=lambda d, n, rel=rel: emit({"kind": "progress", "name": rel,
+                                                                         "done": d, "total": n}))
         if r["status"] == "failed":
             store.link_file(nb["id"], rel, None, mtime, size)     # remembered, so not retried every time
             if old and old["source_id"]:

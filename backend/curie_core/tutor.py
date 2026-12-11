@@ -88,8 +88,69 @@ def _might_assert(message: str) -> bool:
     return True
 
 
+class AnswerStream:
+    """Pulls the "answer" string out of the tutor's JSON while it is still arriving,
+    so the student sees the answer being written, not a long pause then a wall.
+    The tutor's JSON puts "answer" last, after covered / used_sources / suggest."""
+    _KEY = re.compile(r'"answer"\s*:\s*"')
+    _ESC = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+    def __init__(self, on_text):
+        self.on_text = on_text          # called with each new piece of answer text, or None to reset
+        self.reset(tell=False)
+
+    def reset(self, tell=True):
+        self.raw, self.i, self.text, self.done = "", -1, "", False
+        if tell:
+            self.on_text(None)
+
+    def __call__(self, piece):
+        if piece is None:
+            self.reset()
+            return
+        self.raw += piece
+        if self.done:
+            return
+        if self.i < 0:
+            m = self._KEY.search(self.raw)
+            if not m:
+                return
+            self.i = m.end()
+        new, j = [], self.i
+        while j < len(self.raw):
+            c = self.raw[j]
+            if c == '"':
+                self.done = True
+                j += 1
+                break
+            if c == "\\":
+                if j + 1 >= len(self.raw):
+                    break                     # the escape is split across pieces: wait
+                e = self.raw[j + 1]
+                if e == "u":
+                    if j + 6 > len(self.raw):
+                        break
+                    try:
+                        new.append(chr(int(self.raw[j + 2:j + 6], 16)))
+                    except ValueError:
+                        pass
+                    j += 6
+                    continue
+                new.append(self._ESC.get(e, e))
+                j += 2
+                continue
+            new.append(c)
+            j += 1
+        self.i = j
+        if new:
+            piece = "".join(new)
+            self.text += piece
+            self.on_text(piece)
+
+
 class Curie:
     last_pipeline: dict = {}
+    on_answer = None        # the CLI sets this to show the answer as it is written
 
     def __init__(self, cfg: Optional[dict] = None, store: Optional[Store] = None,
                  llm: Optional[LLM] = None):
@@ -241,7 +302,8 @@ class Curie:
         parts.append(f"THE STUDENT'S MESSAGE:\n{message}")
         tutor_msgs = [{"role": "system", "content": system}, *turns,
                       {"role": "user", "content": "\n\n".join(parts)}]
-        obj = self.llm.json("tutor", "large", tutor_msgs, max_tokens=1600, temperature=0.4)
+        live = AnswerStream(self.on_answer) if self.on_answer else None
+        obj = self.llm.json("tutor", "large", tutor_msgs, max_tokens=1600, temperature=0.4, stream=live)
         pl["tutor_parsed"] = obj is not None
         if obj is None:
             raw = (self.llm.trace[-1].get("output") or "") if self.llm.trace else ""
@@ -256,7 +318,8 @@ class Curie:
             pl["ended_at"] = ("tutor said the notebook doesn't cover this" if obj.get("covered") is False
                               else "tutor's answer was empty or unreadable")
             return {"answer": self._not_covered(target or message), "skill": skill,
-                    "action": {"type": "web", "query": target or message}, "sources": []}
+                    "action": {"type": "web", "query": target or message}, "sources": [],
+                    "streamed": False, "discard_stream": bool(live and live.text)}
 
         used = [str(u) for u in (obj.get("used_sources") or [])]
         sources = sorted({p["name"] for p in passages
@@ -285,7 +348,8 @@ class Curie:
             action = {"type": kind, "topic": target or message, "count": _int(sug.get("count")) or default_n,
                       "difficulty": str(sug.get("difficulty") or "medium")}
         return {"answer": answer, "skill": skill, "sources": sources, "review": review,
-                "gap": gap, "passages": passages, "action": action}
+                "gap": gap, "passages": passages, "action": action,
+                "streamed": bool(live and live.text), "first_answer": pl.get("tutor_answer", "")}
 
     @staticmethod
     def _search_query(message: str, target: str, last_user: str) -> str:

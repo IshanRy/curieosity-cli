@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,7 +56,7 @@ def _vec(text):
     return v
 
 
-REVIEW_SYSTEMS, TUTOR_SYSTEMS, TUTOR_USERS, BODIES = [], [], [], []
+REVIEW_SYSTEMS, TUTOR_SYSTEMS, TUTOR_USERS, BODIES, STREAMED = [], [], [], [], []
 ROUTES = {   # message text -> what the fake router says
     "explain that more simply": {"can_answer": True, "skill": "documents",
                                  "answer": "Sure! " + "Osmosis is when water moves. " * 12},
@@ -175,6 +176,17 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(200, {"data": []})
         self._send(404, {})
 
+    def _send_lines(self, lines):
+        data = ("\n".join(lines) + "\n").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        for i in range(0, len(data), 64):          # a little at a time, like a real stream
+            self.wfile.write(data[i:i + 64])
+            self.wfile.flush()
+            time.sleep(0.004)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
         if self.path == "/api/chat":
@@ -182,7 +194,14 @@ class Fake(BaseHTTPRequestHandler):
                 CALLS.append("rejected-extras")
                 return self._send(400, {"error": "unknown field"})
             CALLS.append(f"num_ctx={body['options']['num_ctx']}")
-            return self._send(200, {"message": {"content": _reply(body["messages"])},
+            text = _reply(body["messages"])
+            if body.get("stream"):
+                STREAMED.append(True)
+                return self._send_lines([json.dumps({"message": {"content": text[i:i + 7]}, "done": False})
+                                         for i in range(0, len(text), 7)]
+                                        + [json.dumps({"done": True, "done_reason": "stop",
+                                                       "prompt_eval_count": 100, "eval_count": 20})])
+            return self._send(200, {"message": {"content": text},
                                     "prompt_eval_count": 100, "eval_count": 20})
         if self.path == "/api/embed":
             return self._send(200, {"embeddings": [_vec(t) for t in body["input"]]})
@@ -192,7 +211,16 @@ class Fake(BaseHTTPRequestHandler):
                 return self._send(200, {"choices": [{"message": {"content": '{"answer": "half'},
                                                      "finish_reason": "length"}],
                                         "usage": {"prompt_tokens": 100, "completion_tokens": 1}})
-            return self._send(200, {"choices": [{"message": {"content": _reply(body["messages"])}}],
+            text = _reply(body["messages"])
+            if body.get("stream"):
+                STREAMED.append(True)
+                return self._send_lines(
+                    ["data: " + json.dumps({"choices": [{"delta": {"content": text[i:i + 7]}}]})
+                     for i in range(0, len(text), 7)]
+                    + ["data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}],
+                                              "usage": {"prompt_tokens": 100, "completion_tokens": 20}}),
+                       "data: [DONE]"])
+            return self._send(200, {"choices": [{"message": {"content": text}}],
                                     "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
         if self.path.endswith("/embeddings"):
             return self._send(200, {"data": [{"index": i, "embedding": _vec(t)}
@@ -363,6 +391,20 @@ BODIES.clear()
 out = oai.text("tutor", "large", [{"role": "user", "content": "hi"}], max_tokens=500)
 check("an answer cut off at max_tokens is tried again with twice the room",
       [b["max_tokens"] for b in BODIES] == [500, 1000] and oai.trace[-1].get("first_try"))
+got = []
+raw = oai.json("tutor", "small", [{"role": "system", "content": "You are CurieOsity"},
+                                  {"role": "user", "content": "explain osmosis"}],
+               max_tokens=500, stream=got.append)
+check("a streamed call arrives in pieces and adds up to the whole answer",
+      len(got) > 3 and raw and "Osmosis" in "".join(g for g in got if g)
+      and "response_format" not in BODIES[-1] and BODIES[-1].get("stream"))
+from curie_core.tutor import AnswerStream  # noqa: E402
+seen = []
+c.on_answer = seen.append
+r = c.ask("explain osmosis")
+c.on_answer = None
+check("the tutor's answer is streamed as plain text, pulled out of its JSON",
+      r["streamed"] and "".join(x for x in seen if x).startswith("Osmosis is water"))
 from curie_core import providers as _pv  # noqa: E402
 _pv._embed_failed("connection reset")
 check("a failed embedder download is remembered, so commands don't stall on it",
@@ -638,6 +680,30 @@ check("getting it right doubles its half-life", row["half_life_days"] == 2
       and Store.strength(row, now=row["last_right_at"] + 2 * 86400) == 0.5)
 check("curie gaps", run("gaps", "--all").returncode == 0)
 check("curie web without setup explains itself", "isn't set up" in run("web", "osmosis").stdout)
+
+# ── the look: colours, the pen, the openings ───────────────────────────────
+print("look")
+from curie_core import look, opening, pen  # noqa: E402
+check("piped output has no colour codes at all", look.fg("blue", "x") == "x" and look.depth() == 0)
+check("the 256-colour fallback rounds sensibly", look.to256(0x1a, 0x33, 0xc4) in range(16, 256)
+      and look.to256(255, 255, 255) in (231, 255))
+ops, share = pen.changes("the sap is more dilute than the water", "the sap is more concentrated than the water")
+check("the pen finds exactly the swapped words", len(ops) == 1 and share < 0.2
+      and pen.summary("the sap is more dilute than the water",
+                      "the sap is more concentrated than the water") == ['fix: "dilute" → "concentrated"'])
+check("a big rewrite is too much for the pen", pen.changes("a b c d", "w x y z")[1] > pen.MAX_SHARE)
+look._cache.update(depth=24, theme="dark")
+try:
+    d = opening.Daily(["one", "two"], "hint", "status", 2)
+    frames = [d.frame(t) for t in (0, 500, 1200, 2100, 2600, 3000, d.END)]
+    f = opening.First(setup_next=False)
+    first = [f.frame(t) for t in (100, 1000, 3000, 4200, 7000, 9000, 11000, 13500)]
+    check("both openings draw every phase without errors",
+          all(len(x) == opening.H for x in frames) and all(len(x) == 18 for x in first))
+    check("the daily opening ends on the home menu and today's object",
+          any("one" in look.re.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in frames[-1]))
+finally:
+    look._cache.clear()
 
 # ── the web app still sees the shared code ──────────────────────────────────
 print("shared with the web app")

@@ -14,7 +14,7 @@ from . import ingest
 EMBED_BATCH = 32
 
 
-def _embed(curie, chunks):
+def _embed(curie, chunks, progress=None):
     model = curie.llm.embed_model()
     if not model:
         return None, ""
@@ -24,10 +24,15 @@ def _embed(curie, chunks):
         if not got:
             return None, ""             # keyword search only, for this source
         vecs += got
+        if progress:
+            try:
+                progress(len(vecs), len(chunks))
+            except Exception:      # noqa: BLE001 — a display bug must not stop an import
+                pass
     return vecs, model
 
 
-def source_for_file(curie, path: str, origin: str = "", sha: str = "") -> dict:
+def source_for_file(curie, path: str, origin: str = "", sha: str = "", progress=None) -> dict:
     """The source for this file's contents, reading and embedding it only if no
     source has these exact bytes yet. -> {status: new|existing|failed, sid, chunks, embedded, error}"""
     try:
@@ -43,7 +48,12 @@ def source_for_file(curie, path: str, origin: str = "", sha: str = "") -> dict:
         return {"status": "failed", "error": str(e)}
     except Exception as e:  # noqa: BLE001 — a corrupt file must not stop a folder
         return {"status": "failed", "error": f"couldn't read it ({type(e).__name__})"}
-    vecs, model = _embed(curie, chunks)
+    if progress:
+        try:
+            progress(0, len(chunks))
+        except Exception:      # noqa: BLE001
+            pass
+    vecs, model = _embed(curie, chunks, progress)
     sid = curie.store.add_source(os.path.basename(path), origin or os.path.abspath(path), sha, "",
                                  chunks, vecs, model)
     return {"status": "new", "sid": sid, "chunks": len(chunks), "embedded": bool(vecs)}

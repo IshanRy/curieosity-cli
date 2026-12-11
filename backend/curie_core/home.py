@@ -10,7 +10,7 @@ import datetime as _dt
 import os
 import time
 
-from . import config, menu, notebooks as nbmod, planner
+from . import config, look, menu, notebooks as nbmod, opening, planner
 from .store import Store
 
 
@@ -21,7 +21,7 @@ def _ui():
 
 def _style():
     cli = _ui()
-    return {"bold": cli.bold, "dim": cli.dim, "accent": cli.red}
+    return {"bold": cli.bold, "dim": cli.dim, "accent": lambda x: look.fg("blue", x)}
 
 
 def pick(items, title="", hint="", start=0):
@@ -299,14 +299,37 @@ def settings_menu(c):
 
 
 # ── home ────────────────────────────────────────────────────────────────────
-def run():
-    cli = _ui()
-    if not config.load().get("providers"):
-        menu.clear()
-        print(cli.bold("Welcome to Curie.") + " First, which models should it use? (You can change this later.)\n")
+def _first_run(cli):
+    """Once ever: the supernova-to-seed opening, then setup if there's nothing set up yet."""
+    cfg = config.load()
+    configured = bool(cfg.get("providers"))
+    if not cfg.get("first_run_done"):
+        if opening.fits():
+            menu.clear()
+            opening.first(setup_next=not configured)
+            print()
+        cfg = config.load()
+        cfg["first_run_done"] = True
+        cfg["last_opening"] = time.strftime("%Y-%m-%d") if not configured else cfg.get("last_opening")
+        config.save(cfg)
+    if not configured:
+        if not opening.fits():
+            menu.clear()
+            print(cli.bold("Welcome to Curie.") + " First, which models should it use? (You can change this later.)\n")
         run_cmd("setup", wait=False)
         if not config.load().get("providers"):
-            return 0
+            return False
+    return True
+
+
+def _art_on() -> bool:
+    return opening.fits()
+
+
+def run():
+    cli = _ui()
+    if not _first_run(cli):
+        return 0
     last = 0
     while True:
         c = cli._curie(need_model=False)
@@ -317,13 +340,6 @@ def run():
                       key=lambda g: (g["notebook_id"] != nb["id"], -Store.strength(g), -g["seen"]))
         n_files = len(c.store.notebook_files(nb["id"]))
         sug_label, sug_action = suggestion(c, nb, plan, todo, gaps)
-
-        menu.clear()
-        print(cli.red(cli.bold("Cu²⁺")) + "  " + cli.bold(nb["name"])
-              + cli.dim(f"   {n_files} file{'s' if n_files != 1 else ''} · {len(gaps)} open gap"
-                        f"{'s' if len(gaps) != 1 else ''}"
-                        + (f" · {len(todo)} plan block{'s' if len(todo) != 1 else ''} left today" if plan else "")))
-        print()
         items = [
             ("★ " + sug_label, "suggested"),
             ("Chat with Curie", "ask anything about your notes"),
@@ -335,8 +351,29 @@ def run():
             ("Notebook", f"{nb['name']} · switch, new, add files"),
             ("Settings", "models, notes-only, health check"),
         ]
-        i = pick(items + [("Quit", "")], start=last,
-                 hint="↑↓ move · Enter choose · 1–9 jump · q quit")
+        rows = items + [("Quit", "")]
+        status = (f"{nb['name']} · {n_files} file{'s' if n_files != 1 else ''} · {len(gaps)} open gap"
+                  f"{'s' if len(gaps) != 1 else ''}"
+                  + (f" · {len(todo)} plan block{'s' if len(todo) != 1 else ''} left today" if plan else ""))
+        hint = "↑↓ move · Enter choose · 1–9 jump · q quit"
+        art = _art_on()
+        menu.clear()
+        if art:
+            cfg = config.load()
+            today = time.strftime("%Y-%m-%d")
+            if cfg.get("last_opening") != today:
+                obj = opening.pick_object()
+                cfg["last_opening"], cfg["opening_object"] = today, obj
+                config.save(cfg)
+                opening.daily([r[0] for r in rows], hint, status, obj)
+                menu.clear()
+            obj = config.load().get("opening_object")
+            i = menu.pick(rows, title=" " * opening.LEFT + cli.dim(status), start=last, hint=hint,
+                          style=_style(), left=opening.left_art(obj), left_w=opening.LEFT)
+        else:
+            print(cli.red(cli.bold("Cu²⁺")) + "  " + cli.bold(nb["name"]) + cli.dim("   " + status.split(" · ", 1)[-1]))
+            print()
+            i = pick(rows, start=last, hint=hint)
         if i is None or i == len(items):
             menu.clear()
             return 0

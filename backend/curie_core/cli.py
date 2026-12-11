@@ -48,8 +48,8 @@ import sys
 import textwrap
 import time
 
-from . import (config, flashcards as fcmod, gaps as gapmod, ingest, library, menu, notebooks as nbmod,
-               planner, quiz as quizmod, reteach, retrieve, web)
+from . import (config, flashcards as fcmod, gaps as gapmod, ingest, library, look, menu,
+               notebooks as nbmod, planner, quiz as quizmod, reteach, retrieve, view, web)
 from .providers import LLM, NoModel
 from .steps import StepView
 from .store import Store
@@ -64,9 +64,11 @@ def _c(code, s):
 
 dim = lambda s: _c("2", s)        # noqa: E731
 bold = lambda s: _c("1", s)       # noqa: E731
-green = lambda s: _c("32", s)     # noqa: E731
-red = lambda s: _c("31", s)       # noqa: E731
-yellow = lambda s: _c("33", s)    # noqa: E731
+# Roles from the look plan: blue = Curie did this, pink = about you, red = a real failure.
+green = lambda s: look.fg("blue", s)     # noqa: E731  (✓, done — blue, not green)
+red = lambda s: look.fg("error", s)      # noqa: E731
+yellow = lambda s: look.fg("warn", s)    # noqa: E731
+pink = lambda s: look.fg("pink", s)      # noqa: E731
 
 
 def _wrap(text, indent=""):
@@ -293,7 +295,14 @@ def _sync(c, nb):
             os.path.isdir(config.MODELS_DIR) and os.listdir(config.MODELS_DIR)):
         if nbmod._files(nb["path"]):
             print(dim("First time: downloading the local embedding model (~67 MB, once)…"))
-    return nbmod.sync(c, nb, on_event=_show_event)
+    av = view.AddView()
+
+    def show(e):
+        if not av.on_event(e) and e["kind"] not in ("reading", "progress"):
+            _show_event(e)
+    out = nbmod.sync(c, nb, on_event=show)
+    av.summary()
+    return out
 
 
 def _notebook(c, create=True):
@@ -425,29 +434,89 @@ def cmd_search(a):
 
 
 # ── tutoring ────────────────────────────────────────────────────────────────
-def _show_turn(c, r, debug):
-    print()
-    if r.get("answer"):
-        print(_wrap(r["answer"]))
+def _show_turn(c, r, debug, tv=None):
+    """The rest of a turn: the answer (if it wasn't streamed), the red pen if the
+    reviewer's problems were fixed, sources, notes about you."""
+    from . import pen
+    styled = look.depth() > 0
+    lines_up = tv.answer_lines if tv else 0
+    if r.get("discard_stream") and lines_up:
+        if lines_up < look.height() - 2:
+            sys.stdout.write(f"\x1b[{lines_up}A" + "\x1b[2K\n" * lines_up + f"\x1b[{lines_up}A")
+        else:
+            print(dim("(that answer didn't come from your notes, so it was withdrawn)"))
+        lines_up = 0
+    first, answer = r.get("first_answer") or "", r.get("answer") or ""
+    rv = r.get("review") or {}
+    if r.get("streamed") and first:
+        if rv.get("applied") and answer != first:
+            if not pen.animate(first, answer, lines_up):
+                ops, share = pen.changes(first, answer)
+                if share <= pen.MAX_SHARE and lines_up and lines_up < look.height() - 3:
+                    scr = look.Screen()
+                    scr.n = lines_up
+                    scr.draw(pen.static(first, answer))
+                    scr.keep()
+                else:
+                    print(look.fg("pink", "✎ the reviewer found problems, so Curie rewrote it:"))
+                    view.print_answer(answer)
+    elif answer:
+        if not styled:
+            print()
+            print(_wrap(answer))
+        else:
+            print()
+            view.print_answer(answer)
     if r.get("sources"):
-        print(dim("\nfrom: " + ", ".join(r["sources"])))
-    rv = r.get("review")
+        print((look.fg("dim", "└─ ") + look.fg("blue", ", ".join(r["sources"]))) if styled
+              else dim("\nfrom: " + ", ".join(r["sources"])))
     if rv and rv.get("supported") is False:
-        print(yellow("reviewer: " + (rv.get("note") or "some of that isn't in your notes")
-                     + (" — corrected" if rv.get("applied") else "")))
+        if rv.get("applied"):
+            n = len(pen.changes(first, answer)[0]) if first else 0
+            print(look.fg("pink", "✎ reviewer: " + (rv.get("note") or "fixed something that wasn't right")
+                          + (f" · {n} fix{'es' if n != 1 else ''}" if n else "")))
+            if not styled and first:
+                for ln in pen.summary(first, answer):
+                    print("  " + ln)
+        else:
+            print(look.fg("pink", "✎ reviewer: " + (rv.get("note") or "some of that isn't in your notes")))
     if rv and rv.get("taught") is False:
-        print(yellow("reviewer: that reply didn't really teach it — ask again, or try `curie quiz`"))
+        print(look.fg("pink", "✎ reviewer: that reply didn't really teach it — ask again, or try a quiz"))
     g = r.get("gap")
     if g:
-        print(yellow(("noted a gap: " if g["new"] else "seen this gap again: ") + g["description"]))
+        print(look.fg("pink", ("✗ noted a gap: " if g["new"] else "✗ seen this gap again: ") + g["description"]))
     if debug:
         _print_trace(r.get("trace"))
     from . import tracefile
     n = len(tracefile.pipeline_flags(c.last_pipeline or {})) + sum(
         len(tracefile.call_flags(x)) for x in r.get("trace") or [])
     if n:
-        print(red(f"⚑ {n} thing{'s' if n != 1 else ''} looked off in that turn — `curie trace` to see"))
+        print(look.fg("dim", f"⚑ {n} thing{'s' if n != 1 else ''} looked off in that turn — `curie trace` to see"))
     return r.get("action")
+
+
+def _turn(c, msg, sid, quiet, debug):
+    """Ask one message with the live chain and the streamed answer (in a terminal),
+    or the step log (piped). -> the turn's result"""
+    if look.depth() > 0 and sys.stdout.isatty():
+        tv = view.TurnView(show_chain=not quiet)
+        old = c.llm.on_event
+        c.llm.on_event, c.on_answer = tv.on_event, tv.on_text
+        print()
+        tv.begin()
+        try:
+            r = c.ask(msg, sid)
+        finally:
+            tv.end()
+            c.llm.on_event, c.on_answer = old, None
+        return r, tv
+    view_ = getattr(c.llm.on_event, "__self__", None)
+    if view_:
+        view_.begin()
+    r = c.ask(msg, sid)
+    if view_:
+        view_.end()
+    return r, None
 
 
 def _run_action(c, action, session_debug):
@@ -478,11 +547,9 @@ def _run_action(c, action, session_debug):
 def cmd_ask(a):
     c = _curie()
     _notebook(c)
-    view = _watch(c, a.quiet)
-    r = c.ask(" ".join(a.question))
-    if view:
-        view.end()
-    _run_action(c, _show_turn(c, r, a.debug), a.debug)
+    _watch(c, a.quiet)
+    r, tv = _turn(c, " ".join(a.question), None, a.quiet, a.debug)
+    _run_action(c, _show_turn(c, r, a.debug, tv), a.debug)
 
 
 def cmd_chat(a):
@@ -491,6 +558,10 @@ def cmd_chat(a):
     sid = c.store.new_session()
     debug = a.debug
     view = _watch(c, a.quiet)
+    from . import opening
+    if opening.fits() and not getattr(a, "start", None):
+        for ln in opening.left_art()[:6]:          # the still tile; the animation is the home screen's
+            print(ln)
     print(dim(f"Curie · {nb['name']} — ask anything about the notes in this notebook.\n"
               "  Just type. Say \"quiz me on X\" or \"make flashcards\" and it does it.\n"
               "  / on its own lists every command (Tab completes them) · /exit goes back"))
@@ -565,12 +636,8 @@ def cmd_chat(a):
             continue
         if os.path.isdir(nb["path"]):
             _sync(c, nb)                 # files dropped in mid-chat count from this message on
-        if view:
-            view.begin()
-        r = c.ask(msg, sid)
-        if view:
-            view.end()
-        _run_action(c, _show_turn(c, r, debug), debug)
+        r, tv = _turn(c, msg, sid, view is None, debug)
+        _run_action(c, _show_turn(c, r, debug, tv), debug)
 
 
 _SLASH = [("/quiz [topic]", "a 5-question quiz"), ("/flashcards [topic]", "flashcards, reviewed here"),
@@ -581,7 +648,7 @@ _SLASH = [("/quiz [topic]", "a 5-question quiz"), ("/flashcards [topic]", "flash
           ("/sources", "what's in this notebook"), ("/new", "start a fresh conversation"),
           ("/steps", "show or hide the live steps"), ("/debug", "show every model call"),
           ("/exit", "back to the home screen")]
-_MENU_STYLE = {"bold": bold, "dim": dim, "accent": red}
+_MENU_STYLE = {"bold": bold, "dim": dim, "accent": lambda x: look.fg("blue", x)}
 # Colour codes in a readline prompt must sit between \001 and \002, or the
 # cursor lands in the wrong place when you edit a long line.
 _PROMPT = "\n\001\x1b[1m\002cu > \001\x1b[0m\002" if _TTY else "\ncu > "
@@ -683,14 +750,14 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
             score += 1
             print(green("   ✓ right") + (dim("  — " + m["explanation"]) if m["explanation"] else ""))
         else:
-            print(red(f"   ✗ it's {letters[it['correct_index']]}: {m['answer']}"))
+            print(pink(f"   ✗ it's {letters[it['correct_index']]}: {m['answer']}"))
             if m["why"]:
                 print(_wrap(m["why"], "     "))
             elif m["explanation"]:
                 print(_wrap(m["explanation"], "     "))
             if m["gap"]:
                 g = m["gap"]
-                print(dim(f"     gap #{g['id']}: {g['description']}"
+                print(pink(f"     saved to your gaps: #{g['id']} {g['description']}"
                           + ("  (came back — re-opened)" if g.get("reopened") else
                              "" if g.get("new") else "  (seen before)")))
         for closed in m["closed"]:
@@ -706,6 +773,12 @@ def cmd_quiz(a):
     _notebook(c)
     _watch(c, a.quiet)
     _quiz(c, " ".join(a.topic), a.n, a.difficulty, a.debug)
+
+
+def _hold_bar(x, width=10):
+    """A gap's hold: pink while it still has you, fading as its half-life runs out."""
+    n = int(round(max(0.0, min(1.0, x)) * width))
+    return pink("█" * n) + look.fg("dim2", "░" * (width - n))
 
 
 def _bar(x, width=10):
@@ -725,7 +798,7 @@ def _gaps(st, show_all):
         hold = 0.0 if done else Store.strength(g)
         hl = float(g["half_life_days"] or 1)
         line = (f"  {g['id']:>3}  " + _wrap(g["description"][:52].ljust(52))
-                + "  " + (dim("closed    ") if done else (red if hold > 0.6 else yellow)(_bar(hold)))
+                + "  " + (dim("closed    ") if done else _hold_bar(hold))
                 + dim(f"  {('%g' % hl) + 'd':<9}  {g['seen']}×"))
         print(line)
         meta = []
@@ -1284,6 +1357,102 @@ def cmd_eval(a):
     print(dim(f"report: {out}"))
 
 
+# ── curie look: replay every moment of the look, no model needed ────────────
+_DEMO_Q = "why does a plant cell go turgid?"
+_DEMO_A = ("Water enters the cell by osmosis because the cell sap is more dilute than the water outside. "
+           "As it fills, the vacuole pushes the cytoplasm against the cell wall.\n"
+           "The wall is strong enough to stop it bursting, so the cell becomes firm: that's turgid.")
+_DEMO_FIX = _DEMO_A.replace("more dilute than", "more concentrated than")
+
+
+def _demo_chat():
+    import time as _t
+    print(look.fg("blue", "cu > ") + _DEMO_Q)
+    tv = view.TurnView()
+    print()
+    tv.begin()
+    steps = [("router", "groq", "openai/gpt-oss-20b", 2061, 0.7), ("find", None, None, 0, 0.25),
+             ("tutor", "groq", "openai/gpt-oss-120b", 5174, 0.6)]
+    for agent, prov, model, tin, secs in steps:
+        if agent == "find":
+            tv.on_event({"kind": "step", "agent": "find", "detail": "3 passages from 1 file · keywords + meaning"})
+            _t.sleep(secs)
+            continue
+        tv.on_event({"kind": "start", "agent": agent, "provider": prov, "model": model, "in_tokens": tin})
+        _t.sleep(secs)
+        if agent != "tutor":
+            tv.on_event({"kind": "done", "agent": agent})
+    for i in range(0, len(_DEMO_A), 3):
+        tv.on_text(_DEMO_A[i:i + 3])
+        _t.sleep(0.012)
+    tv.on_event({"kind": "done", "agent": "tutor"})
+    tv.on_event({"kind": "start", "agent": "review", "provider": "groq", "model": "openai/gpt-oss-20b",
+                 "in_tokens": 1480})
+    _t.sleep(0.8)
+    tv.on_event({"kind": "done", "agent": "review"})
+    tv.end()
+    from . import pen
+    if not pen.animate(_DEMO_A, _DEMO_FIX, tv.answer_lines):
+        for ln in pen.summary(_DEMO_A, _DEMO_FIX):
+            print("  " + ln)
+    print(look.fg("dim", "└─ ") + look.fg("blue", "osmosis.md"))
+    print(pink("✎ reviewer: the notes say the sap is more concentrated · 1 fix"))
+
+
+def _demo_add():
+    import time as _t
+    av = view.AddView()
+    for name, n, secs in (("osmosis.md", 9, 0.5), ("active_transport.md", 6, 0.4), ("enzymes.docx", 14, 0.8),
+                          ("cell_division.pdf", 23, 1.2)):
+        av.on_event({"kind": "reading", "name": name})
+        done = 0
+        import random as _r
+        while done < n:
+            done = min(n, done + _r.randint(1, 4))
+            av.on_event({"kind": "progress", "name": name, "done": done, "total": n})
+            _t.sleep(secs / n * _r.uniform(0.5, 2))
+        av.on_event({"kind": "added", "name": name, "chunks": n, "embedded": True})
+    av.summary()
+
+
+def _demo_gaps():
+    print(bold("2. ") + "Which way does water move in osmosis?")
+    print(pink("   ✗ it's A: high water potential to low"))
+    print(pink("     saved to your gaps: #1 water moves from low to high water potential"))
+    print()
+    for desc, hold, hl in (("osmosis moves solute, not water", 1.0, "1d"),
+                           ("heavier things fall faster in a vacuum", 0.6, "4d"),
+                           ("cations go to the anode", 0.2, "16d")):
+        print(f"  {desc:<44}  " + _hold_bar(hold) + dim(f"  t½ {hl}"))
+
+
+def cmd_look(a):
+    from . import opening
+    what = (a.what or "all").lower()
+    if look.still():
+        print("Motion is off here (piped output, NO_COLOR, TERM=dumb, CI or CURIE_STILL), so there's nothing to play.")
+        return
+    labels = ["★ Today's plan: learn Osmosis  (30 min)", "Chat with Curie", "Quiz me", "Study plan", "Flashcards",
+              "My gaps", "Today's mistakes, explained", "Notebook", "Settings", "Quit"]
+    hint = "↑↓ move · Enter choose · 1–9 jump · q quit"
+    moments = {
+        "first": lambda: opening.first(setup_next=False),
+        "daily": lambda: opening.daily(labels, hint, "Biology · 4 files · 3 open gaps", opening.pick_object()),
+        "chat": _demo_chat, "add": _demo_add, "gaps": _demo_gaps,
+    }
+    order = ["first", "daily", "chat", "add", "gaps"] if what == "all" else [what]
+    for name in order:
+        if name not in moments:
+            sys.exit("curie look [first | daily | chat | add | gaps | all]")
+        if name in ("first", "daily") and not opening.fits():
+            print(dim(f"({name}: needs a terminal at least 68 columns wide and 20 rows tall)"))
+            continue
+        print(dim(f"\n── {name} ──"))
+        moments[name]()
+        if name != order[-1]:
+            time.sleep(0.6)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="curie", description="Curie, the study tutor, in your terminal.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1426,6 +1595,10 @@ def main(argv=None):
         except KeyboardInterrupt:
             print()
             return 0
+    s = sub.add_parser("look")             # hidden: replays every moment of the look
+    s.add_argument("what", nargs="?", default="all")
+    s.set_defaults(fn=cmd_look)
+
     a = ap.parse_args(argv)
     if not getattr(a, "fn", None):
         ap.print_help()

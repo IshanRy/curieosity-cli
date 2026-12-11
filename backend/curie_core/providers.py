@@ -83,6 +83,13 @@ def clear_embed_failure() -> None:
         pass
 
 
+def _safe(fn, *a):
+    try:
+        fn(*a)
+    except Exception:      # noqa: BLE001 — a display bug must never break a call
+        pass
+
+
 class NoModel(RuntimeError):
     """No provider in the chain could answer."""
 
@@ -115,21 +122,24 @@ class LLM:
 
     # ── chat ────────────────────────────────────────────────────────────────
     def text(self, agent: str, tier: str, messages: list, *, max_tokens: int = 900,
-             temperature: float = 0.2) -> str:
+             temperature: float = 0.2, stream=None) -> str:
         return self._call(agent, tier, messages, json_mode=False,
-                          max_tokens=max_tokens, temperature=temperature)
+                          max_tokens=max_tokens, temperature=temperature, stream=stream)
 
     def json(self, agent: str, tier: str, messages: list, *, max_tokens: int = 900,
-             temperature: float = 0.2) -> Optional[dict]:
-        """A JSON object from the model, repaired if need be; None if unreadable."""
+             temperature: float = 0.2, stream=None) -> Optional[dict]:
+        """A JSON object from the model, repaired if need be; None if unreadable.
+
+        stream: called with each piece of the raw output as it arrives, and with
+        None when what came so far must be thrown away (a retry, another provider)."""
         raw = self._call(agent, tier, messages, json_mode=True,
-                         max_tokens=max_tokens, temperature=temperature)
+                         max_tokens=max_tokens, temperature=temperature, stream=stream)
         obj = _coerce_json(raw)
         if obj is None and self.trace:
             self.trace[-1]["parse"] = "unreadable JSON"
         return obj
 
-    def _call(self, agent, tier, messages, *, json_mode, max_tokens, temperature) -> str:
+    def _call(self, agent, tier, messages, *, json_mode, max_tokens, temperature, stream=None) -> str:
         if not self.chain:
             raise NoModel("No model is set up. Run `curie setup` first.")
         errors = []
@@ -154,7 +164,8 @@ class LLM:
             out = usage = None
             for attempt in range(MAX_RATE_RETRIES + 1):
                 try:
-                    out, usage = self._once(p, model, messages, json_mode, room, temperature)
+                    out, usage = self._once(p, model, messages, json_mode, room, temperature,
+                                            self._streamer(stream))
                     break
                 except _Skip as e:
                     # A short rate-limit wait is cheaper than failing the turn: wait it
@@ -164,6 +175,8 @@ class LLM:
                             and attempt < MAX_RATE_RETRIES):
                         self._wait(agent, name, e)
                         continue
+                    if stream is not None:
+                        _safe(stream, None)          # whatever arrived from this one is void
                     rec.update(ms=int((time.time() - t0) * 1000), error=str(e), detail=e.detail)
                     self.trace.append(rec)
                     self.emit(kind="error", agent=agent, provider=name, model=model,
@@ -180,7 +193,10 @@ class LLM:
                 self.emit(kind="retry", agent=agent, provider=name,
                           reason=f"ran out of room at {room} tokens — trying again with {room * 2}")
                 try:
-                    out2, usage2 = self._once(p, model, messages, json_mode, room * 2, temperature)
+                    if stream is not None:
+                        _safe(stream, None)
+                    out2, usage2 = self._once(p, model, messages, json_mode, room * 2, temperature,
+                                              self._streamer(stream))
                     rec["first_try"] = {"output": out, "finish": "length", "max_tokens": room}
                     out, usage, rec["max_tokens"] = out2, usage2, room * 2
                 except _Skip:
@@ -202,6 +218,20 @@ class LLM:
                 _tok.learn(model, messages, rec["billed_in"])
             return out
         raise NoModel("Every model failed — " + "; ".join(errors[-4:]))
+
+    def _streamer(self, stream):
+        """Wrap the caller's stream callback so a bug in it can't break the call;
+        the first piece also tells the step view the answer has started."""
+        if stream is None:
+            return None
+        first = [True]
+
+        def on(piece):
+            if first[0]:
+                first[0] = False
+                self.emit(kind="first_token")
+            _safe(stream, piece)
+        return on
 
     # ── telling the CLI what is happening, as it happens ────────────────────
     def emit(self, **ev):
@@ -225,15 +255,16 @@ class LLM:
             time.sleep(min(1.0, left))
         self.emit(kind="retry", agent=agent, provider=provider)
 
-    def _once(self, p, model, messages, json_mode, max_tokens, temperature):
+    def _once(self, p, model, messages, json_mode, max_tokens, temperature, stream=None):
         """One request to one provider. Retries once without extras on a 400."""
         extras = (p.get("name"), model) not in self._no_extras
         for attempt in (0, 1):
             try:
                 if p.get("kind") == "ollama":
                     return self._ollama(p, model, messages, json_mode, max_tokens,
-                                        temperature, extras)
-                return self._openai(p, model, messages, json_mode, max_tokens, temperature, extras)
+                                        temperature, extras, stream)
+                return self._openai(p, model, messages, json_mode, max_tokens, temperature, extras,
+                                    stream)
             except httpx.HTTPStatusError as e:
                 code = e.response.status_code
                 if code == 400 and extras and attempt == 0:
@@ -251,14 +282,23 @@ class LLM:
                 raise _Skip("not reachable — is it running?", cool=60)
             except httpx.TimeoutException:
                 raise _Skip("timed out", cool=0)
+            except httpx.TransportError as e:            # the connection dropped mid-answer
+                raise _Skip(f"connection dropped ({type(e).__name__})", cool=0)
         raise _Skip("rejected the request")
 
-    def _openai(self, p, model, messages, json_mode, max_tokens, temperature, extras):
+    def _openai(self, p, model, messages, json_mode, max_tokens, temperature, extras, stream=None):
         body = {"model": model, "messages": messages, "max_tokens": max_tokens,
                 "temperature": temperature}
+        if stream is not None:
+            body["stream"] = True
         if extras:
-            if json_mode:
+            # JSON mode and streaming don't mix on every provider (Groq validates the
+            # whole object first). Streamed calls ask for JSON in the prompt only, and
+            # jsonfix reads what comes back.
+            if json_mode and stream is None:
                 body["response_format"] = {"type": "json_object"}
+            if stream is not None:
+                body["stream_options"] = {"include_usage": True}
             if "gpt-oss" in model:
                 # Hiding the thinking does not stop it, or its cost: turn it down.
                 body["reasoning_effort"] = "low"
@@ -271,8 +311,10 @@ class LLM:
         key = config.key_for(p)
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        r = httpx.post(p["base_url"].rstrip("/") + "/chat/completions", json=body,
-                       headers=headers, timeout=self.timeout)
+        url = p["base_url"].rstrip("/") + "/chat/completions"
+        if stream is not None:
+            return self._openai_stream(url, body, headers, stream)
+        r = httpx.post(url, json=body, headers=headers, timeout=self.timeout)
         r.raise_for_status()
         data = r.json()
         choice = (data.get("choices") or [{}])[0]
@@ -281,8 +323,44 @@ class LLM:
         usage["_finish"] = choice.get("finish_reason")
         return (choice.get("message") or {}).get("content") or "", usage
 
-    def _ollama(self, p, model, messages, json_mode, max_tokens, temperature, extras):
-        body = {"model": model, "messages": messages, "stream": False,
+    def _openai_stream(self, url, body, headers, stream):
+        """Server-sent events: one `data: {...}` line per piece, then `data: [DONE]`."""
+        import json as _json
+        parts, usage, finish = [], {}, None
+        with httpx.stream("POST", url, json=body, headers=headers, timeout=self.timeout) as r:
+            if r.status_code >= 400:
+                r.read()
+                r.raise_for_status()
+            limits = _limits_from(r.headers)
+            for line in r.iter_lines():
+                line = line.strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    obj = _json.loads(data)
+                except ValueError:
+                    continue
+                if obj.get("error"):
+                    raise _Skip(f"error mid-answer: {str(obj['error'])[:160]}")
+                u = obj.get("usage") or (obj.get("x_groq") or {}).get("usage")
+                if u:
+                    usage = dict(u)
+                for ch in obj.get("choices") or []:
+                    piece = (ch.get("delta") or {}).get("content")
+                    if piece:
+                        parts.append(piece)
+                        stream(piece)
+                    if ch.get("finish_reason"):
+                        finish = ch["finish_reason"]
+        usage["_limits"] = limits
+        usage["_finish"] = finish
+        return "".join(parts), usage
+
+    def _ollama(self, p, model, messages, json_mode, max_tokens, temperature, extras, stream=None):
+        body = {"model": model, "messages": messages, "stream": stream is not None,
                 "options": {"num_ctx": int(p.get("num_ctx") or 16384),
                             "temperature": temperature, "num_predict": max_tokens}}
         if extras:
@@ -291,7 +369,29 @@ class LLM:
             if thinks(model):
                 # gpt-oss cannot switch thinking off, only down; the rest can.
                 body["think"] = "low" if "gpt-oss" in model else False
-        r = httpx.post(p["base_url"].rstrip("/") + "/api/chat", json=body, timeout=self.timeout)
+        url = p["base_url"].rstrip("/") + "/api/chat"
+        if stream is not None:
+            import json as _json
+            parts, data = [], {}
+            with httpx.stream("POST", url, json=body, timeout=self.timeout) as r:
+                if r.status_code >= 400:
+                    r.read()
+                    r.raise_for_status()
+                for line in r.iter_lines():
+                    try:
+                        obj = _json.loads(line)
+                    except ValueError:
+                        continue
+                    piece = (obj.get("message") or {}).get("content")
+                    if piece:
+                        parts.append(piece)
+                        stream(piece)
+                    if obj.get("done"):
+                        data = obj
+            return "".join(parts), {"prompt_tokens": data.get("prompt_eval_count"),
+                                    "completion_tokens": data.get("eval_count"),
+                                    "_finish": data.get("done_reason")}
+        r = httpx.post(url, json=body, timeout=self.timeout)
         r.raise_for_status()
         data = r.json()
         usage = {"prompt_tokens": data.get("prompt_eval_count"),

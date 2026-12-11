@@ -70,11 +70,14 @@ def _fit(s: str, width: int) -> str:
     return s if len(s) <= width else s[: max(1, width - 1)] + "…"
 
 
-def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, numbers=True, keys: str = ""):
+def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, numbers=True, keys: str = "",
+         left=None, left_w: int = 0):
     """items: [label] or [(label, detail)]. -> the chosen index, or None (back).
 
     `style` is a dict of colour functions from the CLI: bold, dim, accent.
-    `keys` gives each item a letter that chooses it at once (quiz answers: "abcd")."""
+    `keys` gives each item a letter that chooses it at once (quiz answers: "abcd").
+    `left` is a column of art drawn beside the list (the home screen's tile), one
+    pre-coloured string per line, `left_w` characters wide."""
     st = style or {}
     bold, dim, accent = st.get("bold", str), st.get("dim", str), st.get("accent", str)
     rows = [(i, "") if isinstance(i, str) else (i[0], i[1] if len(i) > 1 else "") for i in items]
@@ -95,11 +98,16 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
         return int(ans) - 1 if ans.isdigit() and 1 <= int(ans) <= len(rows) else None
 
     cur = max(0, min(start, len(rows) - 1))
-    width = shutil.get_terminal_size((80, 24)).columns - 2
+    left = left or []
+    width = shutil.get_terminal_size((80, 24)).columns - 2 - left_w
+    total = max(len(rows) + 1, len(left))
+
+    def L(n):
+        return (left[n] if n < len(left) else " " * left_w) if left_w else ""
 
     def draw(first=False):
         if not first:
-            sys.stdout.write(f"\x1b[{len(rows) + 1}A")
+            sys.stdout.write(f"\x1b[{total}A")
         for n, (label, detail) in enumerate(rows):
             num = keys[n].upper() if n < len(keys) else (f"{n + 1}" if numbers and n < 9 else " ")
             lab = _fit(label, width - 6)
@@ -109,8 +117,11 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
                 line = accent("› ") + dim(num + " ") + bold(lab) + (dim("  " + det) if det else "")
             else:
                 line = "  " + dim(num + " ") + lab + (dim("  " + det) if det else "")
-            sys.stdout.write("\x1b[2K" + line + "\n")
-        sys.stdout.write("\x1b[2K" + dim(hint or "↑↓ move · Enter choose · number jumps · q back") + "\n")
+            sys.stdout.write("\x1b[2K" + L(n) + line + "\n")
+        sys.stdout.write("\x1b[2K" + L(len(rows)) + dim(hint or "↑↓ move · Enter choose · number jumps · q back")
+                         + "\n")
+        for n in range(len(rows) + 1, total):
+            sys.stdout.write("\x1b[2K" + L(n) + "\n")
         sys.stdout.flush()
 
     sys.stdout.write("\x1b[?25l")          # hide the cursor while choosing

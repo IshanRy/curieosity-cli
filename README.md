@@ -53,6 +53,23 @@ hidden behind it.
 
 `CURIE_PLAIN=1` swaps the arrow menus for numbered lists (for screen readers or odd terminals).
 
+## The look
+
+- **First run, once ever:** a supernova becomes a planet, the camera dives to the ground, a seed is
+  planted and the sapling walks over to where the Cu²⁺ tile builds itself. Any key skips it.
+- **First `curie` of each day:** the tile decays in over a cloud chamber, a cherry tree grows and
+  blossoms, a pixel hits it, and the tree collapses into the menu. Leftover particles build today's
+  8-bit object under the tile (flask, bulb, Saturn, book, apple). Keys work from the first frame.
+- **Answers stream in** as they're written, in a blue gutter. While Curie works, one line shows its
+  real steps (route ── find ── write ── check ── remember) and the model and tokens of the current one.
+- **The red pen:** when the reviewer finds a problem and the tutor fixes it, a pen crosses out the
+  wrong words and writes the fix in pink. The crossings-out stay in scrollback.
+- **Colours:** blue is Curie, pink is you (gaps, wrong answers, fixes), red is only for real failures.
+  Light or dark is detected from the terminal; `CURIE_THEME=light|dark` overrides it.
+- **No motion:** `CURIE_STILL=1` keeps the colour and drops the motion. Piped output, `NO_COLOR`,
+  `TERM=dumb` and `CI` get plain text.
+- `curie look [first|daily|chat|add|gaps]` replays any of it without a model.
+
 ## Notebooks
 
 Like sessions in the web app. Each notebook is a folder in `~/Curie` (or `$CURIE_NOTEBOOKS`):
