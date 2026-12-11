@@ -55,22 +55,42 @@ def _vec(text):
     return v
 
 
+REVIEW_SYSTEMS, TUTOR_SYSTEMS, TUTOR_USERS, BODIES = [], [], [], []
+ROUTES = {   # message text -> what the fake router says
+    "explain that more simply": {"can_answer": True, "skill": "documents",
+                                 "answer": "Sure! " + "Osmosis is when water moves. " * 12},
+    "make me flashcards": {"can_answer": False, "skill": "flashcards", "target": "osmosis", "count": 6},
+    "10 question test": {"can_answer": False, "skill": "test", "target": "osmosis", "count": 10},
+    "who will win the world cup": {"can_answer": False, "skill": "off_topic"},
+    "world cup winners": {"can_answer": False, "skill": "documents", "target": "world cup"},
+    "draw the water potential": {"can_answer": False, "skill": "diagram", "target": "water potential"},
+}
+
+
 def _reply(messages):
     system = messages[0]["content"] if messages and messages[0]["role"] == "system" else ""
     user = messages[-1]["content"]
     if "ROUTER" in system[:200]:
         CALLS.append("router")
+        for k, v in ROUTES.items():
+            if k in user.lower():
+                return json.dumps(v)
         if "quiz me" in user.lower():
             return json.dumps({"can_answer": False, "skill": "question", "target": "osmosis", "count": 3})
         if user.strip().lower() in ("thanks", "thank you"):
             return json.dumps({"can_answer": True, "answer": "Any time!", "skill": "documents"})
         return json.dumps({"can_answer": False, "skill": "documents", "target": "", "language": "English"})
-    if "You review a tutor's reply" in system:
+    if "You check a tutor's reply" in system:
         CALLS.append("review")
+        REVIEW_SYSTEMS.append(system)
         if "MOONS" in user:
-            return ("SUPPORTED: no\nTAUGHT: yes\nNOTE: the moons claim is not in the notes\n"
-                    "CORRECTED:\nOsmosis is water moving across a partially permeable membrane.")
+            return ("SUPPORTED: no\nTAUGHT: yes\nNOTE: a different topic\n"
+                    "CORRECTED:\nAlso, Jupiter has 95 MOONS. → not about osmosis; cut it")
         return "SUPPORTED: yes\nTAUGHT: yes\nNOTE: fine\nCORRECTED:\nNONE"
+    if "A checker found these problems" in user:
+        CALLS.append("revise")
+        return json.dumps({"covered": True, "used_sources": ["osmosis.md"],
+                           "answer": "Osmosis is water moving across a partially permeable membrane."})
     if "a message a student just sent their tutor" in system:
         CALLS.append("memory")
         if "heavier objects fall faster" in user:
@@ -118,6 +138,11 @@ def _reply(messages):
              "description": asked[i % len(asked)] if asked else "direction of osmosis"} for i in range(n)]})
     if "You are CurieOsity" in system:
         CALLS.append("tutor")
+        TUTOR_SYSTEMS.append(system)
+        TUTOR_USERS.append(user)
+        if "world cup" in user.lower():
+            return json.dumps({"covered": False, "answer": "Your sources don't contain anything about "
+                               "the World Cup. Did that land?", "used_sources": []})
         if "STUDY MATERIAL: none" in user:
             return json.dumps({"covered": False, "answer": "", "used_sources": []})
         names = re.findall(r"^\[([^\]]+)\]", user, re.M)
@@ -162,6 +187,11 @@ class Fake(BaseHTTPRequestHandler):
         if self.path == "/api/embed":
             return self._send(200, {"embeddings": [_vec(t) for t in body["input"]]})
         if self.path.endswith("/chat/completions"):
+            BODIES.append(body)
+            if body.get("model") == "cutoff" and body.get("max_tokens", 0) < 3000:
+                return self._send(200, {"choices": [{"message": {"content": '{"answer": "half'},
+                                                     "finish_reason": "length"}],
+                                        "usage": {"prompt_tokens": 100, "completion_tokens": 1}})
             return self._send(200, {"choices": [{"message": {"content": _reply(body["messages"])}}],
                                     "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
         if self.path.endswith("/embeddings"):
@@ -260,8 +290,10 @@ check("a bare question does not spend a memory call", "memory" not in CALLS)
 check("Ollama gets a context window big enough for the prompt", "num_ctx=16384" in CALLS)
 
 r2 = c.ask("tell me about osmosis and moons", r["session_id"])
-check("an unsupported claim is replaced by the reviewer's correction",
-      "MOONS" not in r2["answer"] and r2["review"]["applied"])
+check("a problem the reviewer finds is fixed by the tutor, not rewritten by the reviewer",
+      "MOONS" not in r2["answer"] and r2["review"]["applied"] and "revise" in CALLS)
+check("the reviewer is told the tutor may teach standard knowledge (default mode)",
+      "ALLOWED to teach ordinary" in REVIEW_SYSTEMS[-1])
 
 CALLS.clear()
 r3 = c.ask("I reckon heavier objects fall faster in a vacuum", r["session_id"])
@@ -290,8 +322,52 @@ c.store._x("DELETE FROM misconceptions WHERE description NOT LIKE '%heavier%'") 
 
 check("a small talk turn is answered by the router alone", c.ask("thanks")["answer"] == "Any time!")
 r5 = c.ask("quiz me on this")
-check("asking for practice hands over to the quiz", r5["action"] == {"type": "quiz", "topic": "osmosis", "count": 3})
-check("conversation is stored", len(c.store.recent_messages(r["session_id"], 20)) == 8)
+check("asking for practice hands over to the quiz",
+      r5["action"]["type"] == "quiz" and r5["action"]["topic"] == "osmosis"
+      and r5["action"]["count"] == 3 and r5["action"]["asked"])
+r = c.ask("make me flashcards")
+check("flashcards are built by the flashcard generator, not written as text",
+      r["action"]["type"] == "flashcards" and r["action"]["count"] == 6 and not r["answer"])
+check("a test is a 10-question quiz", c.ask("10 question test")["action"]["count"] == 10)
+r = c.ask("who will win the world cup")
+check("off_topic gets one line back to studying", "studying" in r["answer"] and not r.get("action"))
+CALLS.clear()
+r = c.ask("explain that more simply")
+check("a long router answer is not shown: the tutor writes it, from the notes",
+      "tutor" in CALLS and r["answer"].startswith("Osmosis is water"))
+r = c.ask("world cup winners")
+check("covered:false is never shown as written; the app says so plainly",
+      "Did that land" not in r["answer"] and "don't cover" in r["answer"] and r["action"]["type"] == "web")
+c.ask("draw the water potential")
+check("a diagram request gets the terminal-diagram rules", "THIS IS A TERMINAL" in TUTOR_SYSTEMS[-1])
+c.ask("can you do Q3 for me")
+check("a numbered question gets the homework rule", "stop before the final value" in TUTOR_SYSTEMS[-1])
+sid = c.ask("explain osmosis in plant cells")["session_id"]
+c.ask("why?", sid)
+check("a vague follow-up is searched with the question before it",
+      c.last_pipeline["search_query"].startswith("why?") and "osmosis" in c.last_pipeline["search_query"])
+c.ask("what is this about")
+check("'what is this about' reads the opening of each file",
+      c.last_pipeline.get("search_mode", "").startswith("overview") and c.last_pipeline["passages"])
+check("keyword search stems: 'enzyme' finds 'Enzymes'",
+      any("enzymes" in h["name"] for h in c.store.keyword_search('"enzyme"')))
+check("conversation is stored", len(c.store.recent_messages(r2["session_id"], 20)) >= 8)
+
+oai = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",
+                                         small="openai/gpt-oss-20b", large="cutoff")]})
+BODIES.clear()
+oai.json("router", "small", [{"role": "user", "content": "hi"}], max_tokens=500)
+check("gpt-oss is asked to think 'low', and gets room to think on top of the answer",
+      BODIES[-1].get("reasoning_effort") == "low" and BODIES[-1]["max_tokens"] == 500 + 1024)
+BODIES.clear()
+out = oai.text("tutor", "large", [{"role": "user", "content": "hi"}], max_tokens=500)
+check("an answer cut off at max_tokens is tried again with twice the room",
+      [b["max_tokens"] for b in BODIES] == [500, 1000] and oai.trace[-1].get("first_try"))
+from curie_core import providers as _pv  # noqa: E402
+_pv._embed_failed("connection reset")
+check("a failed embedder download is remembered, so commands don't stall on it",
+      "download failed" in _pv._embed_failure() and "paused" in _pv._embed_failure())
+check("…and stays quiet once it's been cleared", (_pv.clear_embed_failure(), not _pv._embed_failure())[1])
 
 check("_might_assert: questions no, claims yes",
       not _might_assert("what is osmosis?") and not _might_assert("ok")

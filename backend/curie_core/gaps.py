@@ -141,7 +141,7 @@ def matches(curie, about: str, candidates: list) -> list:
         v = curie.llm.json("gap_match", "small", [
             {"role": "system", "content": prompts.get("_GAP_MATCH_PROMPT")},
             {"role": "user", "content": f"Reference: {about[:300]}\n\nCandidates:\n{listing}"}],
-            max_tokens=120, temperature=0.0)
+            max_tokens=250, temperature=0.0)
     except Exception:  # noqa: BLE001 — no model: err towards leaving gaps open
         return strict
     same = v.get("same") if isinstance(v, dict) else None
@@ -181,7 +181,7 @@ def diagnose(curie, item: dict, chosen: str) -> dict:
         v = curie.llm.json("diagnose", "small", [
             {"role": "system", "content": prompts.get("_DIAGNOSE_SYSTEM_PROMPT")},
             {"role": "user", "content": "Questions they got wrong:\n" + json.dumps([q], ensure_ascii=False)}],
-            max_tokens=350, temperature=0.2)
+            max_tokens=500, temperature=0.2)
     except Exception:  # noqa: BLE001
         return fallback
     ds = v.get("diagnoses") if isinstance(v, dict) else None

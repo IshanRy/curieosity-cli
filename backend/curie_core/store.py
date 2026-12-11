@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS sources (
 CREATE TABLE IF NOT EXISTS chunks (
   id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
   ord INTEGER, page TEXT DEFAULT '', text TEXT NOT NULL, embedding TEXT, embed_model TEXT DEFAULT '');
-CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='chunks', content_rowid='id');
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='chunks', content_rowid='id',
+  tokenize='porter unicode61');
 CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
   INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END;
 CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
@@ -102,6 +103,15 @@ class Store:
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL") if self.path != ":memory:" else None
         self.db.executescript(_SCHEMA)
+        # Keyword search stems words (enzymes = enzyme, reacting = react). An index
+        # made before that is rebuilt once, from the chunks it already has.
+        fts_sql = (self.db.execute("SELECT sql FROM sqlite_master WHERE name = 'chunks_fts'")
+                   .fetchone() or [""])[0] or ""
+        if "porter" not in fts_sql:
+            self.db.execute("DROP TABLE IF EXISTS chunks_fts")
+            self.db.execute("CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', "
+                            "content_rowid='id', tokenize='porter unicode61')")
+            self.db.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
         for table, col, decl in _ADDED_COLUMNS:
             have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
             if col not in have:
@@ -242,6 +252,11 @@ class Store:
         q = ",".join("?" * len(chunk_ids))
         return self._all(f"SELECT c.id, c.source_id, c.page, c.text, s.name FROM chunks c "
                          f"JOIN sources s ON s.id = c.source_id WHERE c.id IN ({q})", tuple(chunk_ids))
+
+    def embedded_count(self, embed_model) -> int:
+        with self._lock:
+            return self.db.execute("SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL "
+                                   "AND embed_model = ?", (embed_model,)).fetchone()[0]
 
     def chunk_count(self) -> int:
         return self._all("SELECT COUNT(*) AS n FROM chunks")[0]["n"]

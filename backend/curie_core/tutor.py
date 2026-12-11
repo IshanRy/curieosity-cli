@@ -36,6 +36,27 @@ def _skip(step: str) -> bool:
     return step in {x.strip() for x in os.environ.get("CURIE_SKIP", "").split(",")}
 
 
+# skill -> (what builds it, how many by default)
+PRACTICE = {"question": ("quiz", 1), "quiz": ("quiz", 5), "test": ("quiz", 10),
+            "flashcards": ("flashcards", 10)}
+SKILL_ADDENDA = {"math": "_CLI_SKILL_MATH", "diagram": "_CLI_SKILL_DIAGRAM",
+                 "explain_mistake": "_CLI_SKILL_MISTAKE"}
+ROUTER_ANSWER_MAX = 220     # a router reply longer than this is teaching, not a hello
+_REDO = re.compile(r"\b(simpl|again|another way|differently|more detail|elaborate|shorter|longer|"
+                   r"example|the other|that one|why|how come|explain|go on|continue|expand)", re.I)
+_OVERVIEW = re.compile(r"\b(what('?s| is) (this|it|in here|the notebook) about|what'?s in (here|this|my notes)|"
+                       r"overview|summar(y|ise|ize) (this|everything|my notes|the notebook))\b", re.I)
+_NUMBERED_Q = re.compile(r"\b(q\s?\d+|question\s+\d+|(ex(ercise)?|problem|no\.?|number|part)\s*\d+[a-z]?|"
+                         r"part\s*\(?[a-h]\)?)\b", re.I)
+
+
+def _int(v) -> int:
+    try:
+        return max(0, int(v))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _style(notes_only: bool) -> str:
     """The rules every student-facing reply is written under (as the web app's _PROSE_STYLE)."""
     return "\n\n".join([_P("_NOTATION"), _P("_READABILITY"),
@@ -118,8 +139,10 @@ class Curie:
         return out
 
     def _turn(self, message: str, recent: list) -> dict:
+        # Long enough that "explain that again" still has the explanation it means.
         turns = [{"role": "assistant" if t["role"] == "assistant" else "user",
-                  "content": str(t["content"])[:700]} for t in recent[-5:]]
+                  "content": str(t["content"])[:2000 if t["role"] == "assistant" else 1000]}
+                 for t in recent[-5:]]
         last_user = next((t["content"] for t in reversed(turns) if t["role"] == "user"), "")
         state = "" if _skip("gaps") else self.student_state(f"{message}\n{last_user}".strip())
         pl = self.last_pipeline = {"history_turns": len(turns), "gaps_given": state}
@@ -131,30 +154,53 @@ class Curie:
                 if state else "")},
             *turns, {"role": "user", "content": message}], max_tokens=500, temperature=0.0) or {}
         pl["route"] = route or "(router gave nothing readable — fell back to 'documents')"
-        skill = str(route.get("skill") or "documents")
+        skill = str(route.get("skill") or "documents").strip().lower()
         language = self.cfg.get("language") or str(route.get("language") or "")
-        target = str(route.get("target") or "")
-        if (route.get("can_answer") and str(route.get("answer") or "").strip()
-                and not _skip("router_answer")):
-            pl["ended_at"] = "router answered by itself (small model; no notes, no review)"
-            return {"answer": str(route["answer"]).strip(), "skill": skill or "chat"}
-        if skill == "question":
+        target = str(route.get("target") or "").strip()
+        router_answer = str(route.get("answer") or "").strip() if route.get("can_answer") else ""
+        count = _int(route.get("count"))
+
+        # The router (a small model with no notes) may only answer what needs no
+        # subject facts: hello, thanks, "answer in French", or one clarifying
+        # question. A long reply, or a request to re-explain, goes to the tutor.
+        if router_answer and not _skip("router_answer"):
+            if skill in ("off_topic", "clarify") or (
+                    len(router_answer) <= ROUTER_ANSWER_MAX and not _REDO.search(message)):
+                pl["ended_at"] = f"router answered by itself ({skill}: short social or clarifying reply)"
+                return {"answer": router_answer, "skill": skill}
+            pl["router_answer_ignored"] = router_answer
+        if skill == "off_topic":
+            return {"answer": "That's not something I can help with. I'm here for your studying, so "
+                              "ask me anything about your notes.", "skill": skill}
+        if skill == "clarify":
+            skill = "documents"           # no question to ask: make the best guess instead
+
+        # Practice is built by its own generator, never written as chat text.
+        if skill in PRACTICE:
+            kind, default_n = PRACTICE[skill]
+            n = count or default_n
+            topic = target or message
+            pl["ended_at"] = f"handed to the {kind} generator ({n} on {topic!r})"
             return {"answer": "", "skill": skill,
-                    "action": {"type": "quiz", "topic": target or message,
-                               "count": int(route.get("count") or 5)}}
+                    "action": {"type": kind, "topic": topic, "count": n, "asked": True,
+                               "difficulty": str(route.get("difficulty") or "medium")}}
         if skill == "web_search":
             return {"answer": "", "skill": skill,
-                    "action": {"type": "web", "query": target or message}}
+                    "action": {"type": "web", "query": target or message, "asked": True}}
         if skill == "misconceptions":
             state = self.student_state(every=True)   # "what are my gaps?" wants all of them
-        if skill == "misconceptions" and not state:
-            return {"answer": "You don't have any open gaps on record yet. They're added when you "
-                              "get a quiz question wrong or say something that isn't right. "
-                              "Want a quick quiz to find some?", "skill": skill}
+            if not state:
+                return {"answer": "You don't have any open gaps on record yet. They're added when "
+                                  "you get a quiz question wrong or say something that isn't right. "
+                                  "Want a quick quiz to find some?", "skill": skill}
 
         # 2. Find ──────────────────────────────────────────────────────────
-        query = f"{message} {target}".strip() if target and target.lower() not in message.lower() else message
-        passages = retrieve.search(self.store, self.llm, query, k=6)
+        query = self._search_query(message, target, last_user)
+        if _OVERVIEW.search(message) or not retrieve.content_words(query):
+            passages = retrieve.overview(self.store, k=6)
+            pl["search_mode"] = "overview: the opening passage of each file"
+        else:
+            passages = retrieve.search(self.store, self.llm, query, k=6)
         material = retrieve.as_material(passages)
         pl["search_query"] = query
         pl["passages"] = [{k: p.get(k) for k in ("name", "page", "why", "score")}
@@ -162,8 +208,15 @@ class Curie:
 
         # 3. Write ─────────────────────────────────────────────────────────
         notes_only = bool(self.cfg.get("notes_only"))
+        homework = bool(_NUMBERED_Q.search(message))
+        extras = [_P(SKILL_ADDENDA[skill])] if skill in SKILL_ADDENDA else []
+        if homework:
+            extras.append(_P("_CLI_HOMEWORK"))
+        pl["addenda"] = ([SKILL_ADDENDA[skill]] if skill in SKILL_ADDENDA else []) + (
+            ["_CLI_HOMEWORK"] if homework else [])
         system = (_P("_CONVERSATION_SYSTEM_PROMPT") + "\n\n" + _style(notes_only)
                   + ("\n\n" + _P("_GAPS_ADDENDUM") if state else "")
+                  + "".join("\n\n" + x for x in extras)
                   + "\n\n" + _language_line(language))
         parts = []
         if state:
@@ -183,10 +236,12 @@ class Curie:
         else:
             parts.append("STUDY MATERIAL: none — nothing in this student's notes matches what they "
                          "asked. Set \"covered\" false unless it is about this conversation itself.")
+        if target and target.lower() not in message.lower():
+            parts.append(f"WHAT THIS MESSAGE IS ABOUT (resolved from the conversation): {target}")
         parts.append(f"THE STUDENT'S MESSAGE:\n{message}")
-        obj = self.llm.json("tutor", "large", [
-            {"role": "system", "content": system}, *turns,
-            {"role": "user", "content": "\n\n".join(parts)}], max_tokens=1600, temperature=0.4)
+        tutor_msgs = [{"role": "system", "content": system}, *turns,
+                      {"role": "user", "content": "\n\n".join(parts)}]
+        obj = self.llm.json("tutor", "large", tutor_msgs, max_tokens=1600, temperature=0.4)
         pl["tutor_parsed"] = obj is not None
         if obj is None:
             raw = (self.llm.trace[-1].get("output") or "") if self.llm.trace else ""
@@ -194,48 +249,96 @@ class Curie:
         answer = str(obj.get("answer") or "").strip()
         pl["tutor_answer"] = answer
         pl["covered"] = obj.get("covered")
-        # "covered": false comes with an empty answer (the prompt forbids writing
-        # from general knowledge then), so an empty answer is the refusal.
-        if not answer:
-            pl["ended_at"] = "tutor gave no answer (covered=false or unreadable) — canned refusal shown"
-            return {"answer": "That isn't in the notes you've added, so I'd only be guessing. "
-                              "Add the chapter with `curie add`, or search the web for it with "
-                              "`curie web`.", "skill": skill,
-                    "action": {"type": "web", "query": query}, "sources": []}
+
+        # Not covered: whatever text came with it is not shown. The tutor was told
+        # to leave it empty, and what it writes there is general knowledge.
+        if obj.get("covered") is False or not answer:
+            pl["ended_at"] = ("tutor said the notebook doesn't cover this" if obj.get("covered") is False
+                              else "tutor's answer was empty or unreadable")
+            return {"answer": self._not_covered(target or message), "skill": skill,
+                    "action": {"type": "web", "query": target or message}, "sources": []}
 
         used = [str(u) for u in (obj.get("used_sources") or [])]
         sources = sorted({p["name"] for p in passages
                           if any(u.startswith(p["name"]) or p["name"] in u for u in used)})
 
         # 4. Review ────────────────────────────────────────────────────────
+        # The small model only CHECKS. If it finds problems, the tutor (the large
+        # model, which wrote the answer) fixes them; the checker never rewrites.
         review = None
         if material and not _skip("review"):
-            text = self.llm.text("review", "small", [
-                {"role": "system", "content": _P("_REVIEW_SYSTEM")},
-                {"role": "user", "content": f"THE STUDENT ASKED:\n{message[:300]}\n\n"
-                                            f"REPLY TO REVIEW:\n{answer[:2400]}\n\n"
-                                            f"SOURCE MATERIAL:\n{material[:9000]}"}],
-                max_tokens=1200, temperature=0.0)
-            review = parse_review(text)
-            pl["review_raw"] = text
-            pl["review"] = review
-            # As in the web app: an unsupported reply is replaced by the
-            # reviewer's corrected one; with no correction it stands, flagged.
-            if review and review["supported"] is False and review["corrected"]:
-                answer = review["corrected"]
-                review["applied"] = True
-                pl["ended_at"] = "REVIEWER (small model) REPLACED the tutor's answer with its own"
+            review = self._review(message, answer, material, notes_only, pl)
+            if review and review["supported"] is False and review.get("problems"):
+                fixed = self._revise(tutor_msgs, obj, review["problems"])
+                if fixed:
+                    answer = fixed
+                    review["applied"] = True
+                    pl["ended_at"] = "reviewer found problems; the tutor rewrote its own answer"
+                    pl["revised_answer"] = fixed
 
         # 5. Remember ──────────────────────────────────────────────────────
         gap = self._spot_misconception(message, answer) if _might_assert(message) else None
+        action = None
+        sug = obj.get("suggest") if isinstance(obj.get("suggest"), dict) else {}
+        if str(sug.get("type") or "") in PRACTICE:
+            kind, default_n = PRACTICE[sug["type"]]
+            action = {"type": kind, "topic": target or message, "count": _int(sug.get("count")) or default_n,
+                      "difficulty": str(sug.get("difficulty") or "medium")}
         return {"answer": answer, "skill": skill, "sources": sources, "review": review,
-                "gap": gap, "passages": passages}
+                "gap": gap, "passages": passages, "action": action}
+
+    @staticmethod
+    def _search_query(message: str, target: str, last_user: str) -> str:
+        """What to search the notes for. A follow-up like "why?" or "and the other one?"
+        has almost nothing to search with, so it borrows the router's resolved
+        subject and the previous question."""
+        q = message
+        if target and target.lower() not in message.lower():
+            q += " " + target
+        if len(retrieve.content_words(message)) < 3 and last_user and last_user != message:
+            q += " " + last_user
+        return q.strip()
+
+    def _not_covered(self, about: str) -> str:
+        names = [s["name"] for s in self.store.sources()][:4]
+        what = ", ".join(n.rsplit(".", 1)[0] for n in names)
+        return (f"**Your notes don't cover {about.strip().rstrip('?.')}.** "
+                + (f"This notebook has: {what}. " if what else "")
+                + "Add pages on it to the notebook folder (or `curie add`), or search the web for it.")
+
+    def _review(self, message, answer, material, notes_only, pl):
+        system = _P("_CLI_REVIEW_SYSTEM").replace(
+            "{mode}", _P("_CLI_REVIEW_MODE_NOTES" if notes_only else "_CLI_REVIEW_MODE_TEACH"))
+        text = self.llm.text("review", "small", [
+            {"role": "system", "content": system},
+            {"role": "user", "content": f"THE STUDENT ASKED:\n{message[:600]}\n\n"
+                                        f"REPLY TO CHECK:\n{answer[:6000]}\n\n"
+                                        f"SOURCE MATERIAL:\n{material[:12000]}"}],
+            max_tokens=600, temperature=0.0)
+        review = parse_review(text)
+        if review:
+            review["problems"] = review.pop("corrected", "")
+            if self.llm.trace and self.llm.trace[-1].get("finish") == "length":
+                review = None          # a verdict cut off mid-way is no verdict
+        pl["review_raw"] = text
+        pl["review"] = review
+        return review
+
+    def _revise(self, tutor_msgs, obj, problems) -> str:
+        import json as _json
+        fixed = self.llm.json("revise", "large", tutor_msgs + [
+            {"role": "assistant", "content": _json.dumps(obj, ensure_ascii=False)},
+            {"role": "user", "content": _P("_CLI_REVISE").replace("{problems}", problems[:3000])}],
+            max_tokens=1600, temperature=0.2)
+        if not fixed or (self.llm.trace and self.llm.trace[-1].get("finish") == "length"):
+            return ""
+        return str(fixed.get("answer") or "").strip()
 
     def _spot_misconception(self, message: str, answer: str):
         v = self.llm.json("memory", "small", [
             {"role": "system", "content": _P("_CHAT_MISCONCEPTION_SYSTEM")},
             {"role": "user", "content": f"STUDENT'S MESSAGE:\n{message[:800]}\n\nTUTOR'S REPLY:\n{answer[:1500]}"}],
-            max_tokens=200, temperature=0.0)
+            max_tokens=400, temperature=0.0)
         if not v or v.get("wrong") is not True or not str(v.get("belief") or "").strip():
             return None
         return self.record_gap(str(v["belief"]).strip(), str(v.get("correction") or "").strip(), "chat")

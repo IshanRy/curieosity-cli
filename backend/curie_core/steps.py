@@ -117,7 +117,8 @@ class StepView:
             with self._lock:
                 if self._live is not None:
                     self._live.pop("wait", None)
-                    self._live["text"] = "trying again…"
+                    self._live["text"] = ("trying again — " + str(ev["reason"])) if ev.get("reason") \
+                        else "trying again…"
         elif k == "done":
             waited = (self._live or {}).get("waited", 0)
             self._finish_live()

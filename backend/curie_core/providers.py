@@ -36,6 +36,52 @@ except Exception:  # noqa: BLE001
 # Models that narrate their thinking. Their working must never reach a student.
 _REASONING_HINTS = ("qwen", "gpt-oss", "deepseek-r1", "magistral", "gemma", "o1", "o3")
 
+# Thinking models spend part of max_tokens thinking, even when the thinking is
+# hidden. Every max_tokens in the code is the room for the ANSWER; a thinking
+# model gets this much more on top, and its thinking is turned down to "low".
+THINK_HEADROOM = 1024
+
+
+def thinks(model: str) -> bool:
+    return any(h in str(model or "").lower() for h in _REASONING_HINTS)
+
+
+EMBED_RETRY_AFTER = 30 * 60      # after a failed model download, wait this long before trying again
+
+
+def _failure_path() -> str:
+    return os.path.join(config.MODELS_DIR, ".download_failed")
+
+
+def _embed_failed(err: str) -> None:
+    try:
+        os.makedirs(config.MODELS_DIR, exist_ok=True)
+        with open(_failure_path(), "w", encoding="utf-8") as f:
+            f.write(f"{time.time()}\n{err[:300]}")
+    except OSError:
+        pass
+
+
+def _embed_failure() -> str:
+    """Why the local embedder is paused after a failed download, or ""."""
+    try:
+        with open(_failure_path(), encoding="utf-8") as f:
+            at, _, err = f.read().partition("\n")
+        left = float(at) + EMBED_RETRY_AFTER - time.time()
+    except (OSError, ValueError):
+        return ""
+    if left <= 0:
+        return ""
+    return (f"the model download failed ({err.strip()[:120]}); paused for {int(left // 60) + 1} more "
+            f"min so commands don't stall — `curie doctor --retry-embedder` to try now")
+
+
+def clear_embed_failure() -> None:
+    try:
+        os.remove(_failure_path())
+    except OSError:
+        pass
+
 
 class NoModel(RuntimeError):
     """No provider in the chain could answer."""
@@ -99,14 +145,16 @@ class LLM:
             if not model:
                 continue
             t0 = time.time()
+            room = max_tokens + (THINK_HEADROOM if thinks(model) else 0)
             rec = {"agent": agent, "provider": name, "model": model, "tier": tier,
                    "in_tokens": _count(messages), "messages": messages,
-                   "max_tokens": max_tokens, "temperature": temperature, "json_mode": json_mode}
+                   "max_tokens": room, "answer_budget": max_tokens,
+                   "temperature": temperature, "json_mode": json_mode}
             self.emit(kind="start", agent=agent, provider=name, model=model, in_tokens=rec["in_tokens"])
             out = usage = None
             for attempt in range(MAX_RATE_RETRIES + 1):
                 try:
-                    out, usage = self._once(p, model, messages, json_mode, max_tokens, temperature)
+                    out, usage = self._once(p, model, messages, json_mode, room, temperature)
                     break
                 except _Skip as e:
                     # A short rate-limit wait is cheaper than failing the turn: wait it
@@ -126,6 +174,17 @@ class LLM:
                     break
             if out is None and usage is None:
                 continue
+            # Ran out of room: a half answer is worse than a slower whole one. Try
+            # once more with twice the room; never show the cut-off one if it works.
+            if (usage or {}).get("_finish") == "length":
+                self.emit(kind="retry", agent=agent, provider=name,
+                          reason=f"ran out of room at {room} tokens — trying again with {room * 2}")
+                try:
+                    out2, usage2 = self._once(p, model, messages, json_mode, room * 2, temperature)
+                    rec["first_try"] = {"output": out, "finish": "length", "max_tokens": room}
+                    out, usage, rec["max_tokens"] = out2, usage2, room * 2
+                except _Skip:
+                    pass
             out = _strip_reasoning(out or "").strip()
             rec.update(ms=int((time.time() - t0) * 1000), output=out,
                        out_tokens=(usage or {}).get("completion_tokens")
@@ -200,7 +259,10 @@ class LLM:
         if extras:
             if json_mode:
                 body["response_format"] = {"type": "json_object"}
-            if "groq.com" in p.get("base_url", "") and any(h in model for h in _REASONING_HINTS):
+            if "gpt-oss" in model:
+                # Hiding the thinking does not stop it, or its cost: turn it down.
+                body["reasoning_effort"] = "low"
+            if "groq.com" in p.get("base_url", "") and thinks(model):
                 if "gpt-oss" in model:
                     body["include_reasoning"] = False
                 else:
@@ -226,7 +288,7 @@ class LLM:
         if extras:
             if json_mode:
                 body["format"] = "json"
-            if any(h in model for h in _REASONING_HINTS):
+            if thinks(model):
                 # gpt-oss cannot switch thinking off, only down; the rest can.
                 body["think"] = "low" if "gpt-oss" in model else False
         r = httpx.post(p["base_url"].rstrip("/") + "/api/chat", json=body, timeout=self.timeout)
@@ -255,6 +317,9 @@ class LLM:
             return "fastembed isn't installed in this Python"
         if importlib.util.find_spec("onnxruntime") is None:
             return "fastembed is installed but onnxruntime (what runs the model) isn't"
+        failed = _embed_failure()
+        if failed:
+            return failed
         return "ok"
 
     def embed_model(self) -> str:
@@ -296,6 +361,10 @@ class LLM:
             except Exception as e:  # noqa: BLE001
                 self.trace.append({"agent": "embed", "provider": "local", "model": tag[6:],
                                    "error": str(e)[:200], "ms": int((time.time() - t0) * 1000)})
+                # Remember it, so the next commands don't each sit through the same
+                # failed download (about a minute of retries every time).
+                if getattr(self, "_fastembed", None) is None:
+                    _embed_failed(str(e))
                 return None
         for p in self.chain:
             m = p.get("embed")

@@ -94,6 +94,9 @@ def call_flags(c: dict) -> list:
     out = c.get("output") or ""
     if not out.strip():
         f.append("EMPTY output — the model returned nothing usable")
+    if c.get("first_try"):
+        f.append(f"first try ran out of room at {c['first_try'].get('max_tokens')} tokens; "
+                 f"retried with {c.get('max_tokens')}")
     if c.get("finish") == "length":
         f.append(f"CUT OFF — hit max_tokens={c.get('max_tokens')} before finishing")
     if c.get("parse"):
@@ -114,8 +117,11 @@ def pipeline_flags(pl: dict) -> list:
         return f
     if isinstance(pl.get("route"), str):
         f.append("ROUTER output unreadable — fell back to 'documents'")
-    if pl.get("ended_at"):
-        f.append(pl["ended_at"])
+    end = str(pl.get("ended_at") or "")
+    if end and not end.startswith(("handed to", "router answered by itself")):
+        f.append(end)
+    if pl.get("router_answer_ignored"):
+        f.append("router tried to answer by itself (long reply or a re-explain request) — the tutor answered instead")
     ps = pl.get("passages")
     if ps is not None:
         if not ps:
@@ -182,6 +188,8 @@ def render(data: dict, full: bool = False, only_call=None, pr=print, red=str, di
             rv = pl["review"]
             pr(f"  review    supported={rv.get('supported')} taught={rv.get('taught')} "
                f"applied={bool(rv.get('applied'))}  " + _short(rv.get("note"), 160))
+        if pl.get("revised_answer"):
+            pr(f"  revised   " + _short(pl["revised_answer"], 220 if not full else 8000))
         if data.get("answer") is not None:
             pr(f"  SHOWN     " + _short(data.get("answer"), 220 if not full else 8000))
     pr(bold("\nmodel calls") + dim("   (curie trace --call N shows one in full)"))

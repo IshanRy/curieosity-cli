@@ -212,6 +212,9 @@ def cmd_doctor(a):
     except Exception:  # noqa: BLE001
         tok, count = "estimate", (lambda s: len(s) // 4)
     cfg = config.load()
+    if getattr(a, "retry_embedder", False):
+        from .providers import clear_embed_failure
+        clear_embed_failure()
     print(bold("Config ") + config.CONFIG_PATH + f"  mode={cfg.get('mode') or 'not set up'}")
     llm = LLM(cfg)
     for p in cfg.get("providers") or []:
@@ -225,8 +228,16 @@ def cmd_doctor(a):
     emb = llm.embed_model()
     kind = (cfg.get("embedder") or {}).get("kind", "local")
     why = llm.local_embed_status() if kind == "local" else ""
-    print(bold("Search ") + ("keywords + meaning (" + emb + ")" if emb else "keywords only")
-          + (red(f"  — local embedder: {why}") if why and why != "ok" else ""))
+    have = st.embedded_count(emb) if emb else 0
+    total = st.chunk_count()
+    if emb and total and have == 0:
+        line = yellow(f"keywords only for now — {emb} is set up but 0 of {total} passages have been "
+                      "embedded (they are on the next `curie sources` or question)")
+    elif emb:
+        line = f"keywords + meaning ({emb}, {have} of {total} passages embedded)"
+    else:
+        line = "keywords only"
+    print(bold("Search ") + line + (red(f"  — local embedder: {why}") if why and why != "ok" else ""))
     print(bold("Web    ") + (config.web_url(cfg) or "off")
           + ("" if not config.web_url(cfg) else "  key=" + ("set" if config.web_key(cfg) else "none")))
     tutor = count(prompts.get("_CONVERSATION_SYSTEM_PROMPT")) + sum(
@@ -430,15 +441,27 @@ def _show_turn(c, r, debug):
 
 
 def _run_action(c, action, session_debug):
+    """What the turn handed off: a quiz, flashcards or a web search. Asked for
+    outright ("quiz me on bonding") it starts; only suggested, it asks first."""
     if not action:
         return
-    if action["type"] == "quiz":
-        if _ask_input(f"\nStart a quiz on {action['topic'][:60]!r}? y/n", "y") == "y":
-            _quiz(c, action["topic"], action.get("count") or 5, "medium", session_debug)
-    elif action["type"] == "web":
+    asked = action.get("asked")
+    kind = action["type"]
+    if kind in ("quiz", "flashcards"):
+        n, topic = action.get("count") or (5 if kind == "quiz" else 10), action.get("topic") or ""
+        what = (f"{n}-question quiz" if kind == "quiz" and n > 1 else
+                "practice question" if kind == "quiz" else f"{n} flashcards")
+        if not asked and _ask_input(f"\nWant a {what} on {topic[:60]!r}? y/n", "y") != "y":
+            return
+        if kind == "quiz":
+            diff = action.get("difficulty") if action.get("difficulty") in quizmod.DIFFICULTY else "medium"
+            _quiz(c, topic, n, diff, session_debug)
+        else:
+            main(["flashcards", *topic.split(), "-n", str(n)])
+    elif kind == "web":
         if not config.web_url(c.cfg):
             print(dim("(web search isn't set up — `curie setup` to add Firecrawl)"))
-        elif _ask_input(f"\nSearch the web for {action['query'][:60]!r}? y/n", "n") == "y":
+        elif asked or _ask_input(f"\nSearch the web for {action['query'][:60]!r}? y/n", "n") == "y":
             _web(c, action["query"], add=2)
 
 
@@ -1213,7 +1236,10 @@ def main(argv=None):
     s.add_argument("--web-key")
     s.set_defaults(fn=cmd_setup)
 
-    sub.add_parser("doctor", help="check that everything is working").set_defaults(fn=cmd_doctor)
+    s = sub.add_parser("doctor", help="check that everything is working")
+    s.add_argument("--retry-embedder", action="store_true",
+                   help="forget an earlier failed embedder download and try again")
+    s.set_defaults(fn=cmd_doctor)
 
     s = sub.add_parser("new", help="make a notebook (a folder in ~/Curie for your files)")
     s.add_argument("name", nargs="*")

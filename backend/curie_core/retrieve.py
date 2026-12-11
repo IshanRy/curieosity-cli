@@ -31,13 +31,30 @@ me my you your we our they their them he she his her explain tell about please g
 """.split())
 
 
-def fts_query(text: str) -> str:
-    """A safe FTS5 query: every content word, quoted, OR-ed together."""
-    words = []
+def content_words(text: str) -> list:
+    """The words a search can use: no stopwords, no one-letter words."""
+    out = []
     for w in _WORD.findall(str(text or "").lower()):
         w = w.strip("'_-")
-        if len(w) > 1 and w not in _STOP and w not in words:
-            words.append(w)
+        if len(w) > 1 and w not in _STOP and w not in out:
+            out.append(w)
+    return out
+
+
+def overview(store: Store, k: int = 6) -> list:
+    """For "what is this about?": the opening passage of each file in the notebook."""
+    scope, sargs = store._scope("s")
+    rows = store._all(
+        "SELECT c.id, c.page, c.text, s.name FROM chunks c JOIN sources s ON s.id = c.source_id "
+        "WHERE c.ord = (SELECT MIN(ord) FROM chunks WHERE source_id = c.source_id)" + scope
+        + " ORDER BY s.added_at DESC LIMIT ?", sargs + (k,))
+    return [{"id": r["id"], "name": r["name"], "page": r.get("page") or "", "text": r["text"],
+             "why": "opening of the file", "score": 0.0} for r in rows]
+
+
+def fts_query(text: str) -> str:
+    """A safe FTS5 query: every content word, quoted, OR-ed together."""
+    words = content_words(text)
     return " OR ".join('"' + w.replace('"', "") + '"' for w in words[:24])
 
 
@@ -81,9 +98,15 @@ def search(store: Store, llm, query: str, k: int = 6) -> list:
                     ranked.setdefault(r["id"], {"row": r, "rrf": 0.0, "why": []})
                     ranked[r["id"]]["rrf"] += 1.0 / (60 + rank)
                     ranked[r["id"]]["why"].append(f"meaning #{rank + 1} ({s:.2f})")
+                    ranked[r["id"]]["cos"] = s
                 used_meaning = True
 
     best = sorted(ranked.values(), key=lambda x: -x["rrf"])[:k]
+    # A passage that only the meaning search found, and found weakly next to the
+    # best match, is filler: the tutor reads every passage it's given as relevant.
+    top = max((x["cos"] for x in ranked.values() if "cos" in x), default=0.0)
+    best = [b for b in best if any(w.startswith("keywords") for w in b["why"])
+            or b.get("cos", 0.0) >= 0.6 * top] or best[:1]
     if llm is not None and hasattr(llm, "emit"):
         files = sorted({b["row"]["name"] for b in best})
         llm.emit(kind="step", agent="find", ms=int((time.time() - t0) * 1000),
