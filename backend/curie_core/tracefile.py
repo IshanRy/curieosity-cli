@@ -74,7 +74,11 @@ def load(which="1") -> tuple:
     else:
         files = recent(KEEP)
         i = int(which or 1)
-        if not files or i < 1 or i > len(files):
+        if not files:
+            raise FileNotFoundError(
+                "No traces yet. Tracing only started with this update, so older runs weren't "
+                "recorded. Ask something first (e.g. curie ask \"what is half-life?\"), then run curie trace.")
+        if i < 1 or i > len(files):
             raise FileNotFoundError("no such trace — run something first, or see `curie trace list`")
         path = files[i - 1]
     with open(path, encoding="utf-8") as f:
