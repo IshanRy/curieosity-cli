@@ -495,6 +495,17 @@ check("a file read in the old library is linked, not read again", "already read"
 out = run("ask", "--debug", "explain", "osmosis")
 check("curie ask answers from the notebook and shows the trace",
       "Osmosis is water" in out.stdout and "tutor" in out.stdout and out.returncode == 0)
+out = run()
+check("curie with no arguments and no terminal prints the help (scripts never hang)",
+      out.returncode == 0 and "usage" in out.stdout.lower())
+from curie_core import menu as _menu  # noqa: E402
+import builtins as _b  # noqa: E402
+_real_input = _b.input
+for typed, keys, want in (("2", "", 1), ("c", "abcd", 2), ("", "", None), ("9", "", None)):
+    _b.input = lambda *_a, t=typed: t
+    got = _menu.pick(["one", "two", "three"], keys=keys)
+    check(f"menu without a terminal: typing {typed!r} picks {want}", got == want)
+_b.input = _real_input
 out = run("trace")
 check("curie trace shows the last turn: route, passages, tutor, calls",
       out.returncode == 0 and "pipeline" in out.stdout and "query" in out.stdout

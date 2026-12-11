@@ -1,5 +1,6 @@
 """`curie` — the study tutor in a terminal, on your own models or your own keys.
 
+    curie                          the home screen: arrow keys, a suggestion of what to do next
     curie setup                    pick local models or your API keys (no account)
     curie doctor                   check models, embeddings, web, and prompt sizes
     curie new "name"               make a notebook: a folder in ~/Curie for your files
@@ -47,7 +48,7 @@ import sys
 import textwrap
 import time
 
-from . import (config, flashcards as fcmod, gaps as gapmod, ingest, library, notebooks as nbmod,
+from . import (config, flashcards as fcmod, gaps as gapmod, ingest, library, menu, notebooks as nbmod,
                planner, quiz as quizmod, reteach, retrieve, web)
 from .providers import LLM, NoModel
 from .steps import StepView
@@ -299,6 +300,15 @@ def _notebook(c, create=True):
     """The open notebook, synced and scoping every search. With none open, make one."""
     nb = nbmod.current(c.cfg, c.store)
     if nb is None:
+        # None open (or its folder was moved): reopen the most recent one there is
+        # before making a new empty one.
+        existing = nbmod.discover(c.store)
+        if existing:
+            nb = sorted(existing, key=lambda x: x.get("opened_at") or 0, reverse=True)[0]
+            nbmod.use(c.cfg, c.store, nb)
+            print(dim(f"opened notebook {nb['name']}"))
+            _sync(c, nb)
+            return nb
         if not create:
             return None
         nb = nbmod.create(c.store)
@@ -482,16 +492,35 @@ def cmd_chat(a):
     debug = a.debug
     view = _watch(c, a.quiet)
     print(dim(f"Curie · {nb['name']} — ask anything about the notes in this notebook.\n"
-              "  /quiz [topic]  /flashcards [topic]  /plan [today|done n|new]  /diagnostic  /next\n"
-              "  /gaps  /fix [id]  /review  /web <query>  /sources  /new  /steps  /debug  /exit"))
+              "  Just type. Say \"quiz me on X\" or \"make flashcards\" and it does it.\n"
+              "  / on its own lists every command (Tab completes them) · /exit goes back"))
+    _chat_completion()
+    pending = getattr(a, "start", None)
     while True:
-        try:
-            msg = input(bold("\ncu > ")).strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return
+        if pending:
+            msg, pending = pending, None
+            print(bold("\ncu > ") + msg)
+        else:
+            try:
+                msg = input(_PROMPT).strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return
         if not msg:
             continue
+        if msg == "/" or msg in ("/help", "/?"):
+            i = menu.pick([(cmd, what) for cmd, what in _SLASH], title="", style=_MENU_STYLE)
+            if i is None:
+                continue
+            cmd = _SLASH[i][0].split()[0]
+            if cmd in ("/quiz", "/flashcards", "/fix", "/web"):
+                more = _ask_input(dim(f"  {cmd}") + dim(" (topic, or Enter for everything)" if cmd != "/web"
+                                                         else " what to search for")).strip()
+                msg = f"{cmd} {more}".strip()
+            else:
+                msg = cmd
+        if msg in ("/menu", "/home"):
+            return
         if msg in ("/exit", "/quit", "/q"):
             return
         if msg == "/new":
@@ -542,6 +571,39 @@ def cmd_chat(a):
         if view:
             view.end()
         _run_action(c, _show_turn(c, r, debug), debug)
+
+
+_SLASH = [("/quiz [topic]", "a 5-question quiz"), ("/flashcards [topic]", "flashcards, reviewed here"),
+          ("/plan", "your study plan"), ("/plan today", "just today's blocks"),
+          ("/diagnostic", "one question per topic, then a plan"), ("/next", "what to do now"),
+          ("/gaps", "your open misconceptions"), ("/fix [id]", "re-learn a gap"),
+          ("/review", "today's mistakes, explained"), ("/web <query>", "search the web, add pages"),
+          ("/sources", "what's in this notebook"), ("/new", "start a fresh conversation"),
+          ("/steps", "show or hide the live steps"), ("/debug", "show every model call"),
+          ("/exit", "back to the home screen")]
+_MENU_STYLE = {"bold": bold, "dim": dim, "accent": red}
+# Colour codes in a readline prompt must sit between \001 and \002, or the
+# cursor lands in the wrong place when you edit a long line.
+_PROMPT = "\n\001\x1b[1m\002cu > \001\x1b[0m\002" if _TTY else "\ncu > "
+
+
+def _chat_completion():
+    """Tab completes slash commands in chat, where readline exists (macOS, Linux)."""
+    try:
+        import readline
+    except ImportError:
+        return
+    words = sorted({w.split()[0] for w, _ in _SLASH} | {"/menu", "/help"})
+
+    def complete(text, state):
+        hits = [w + " " for w in words if w.startswith(text)] if text.startswith("/") else []
+        return hits[state] if state < len(hits) else None
+    readline.set_completer(complete)
+    readline.set_completer_delims(" ")
+    if "libedit" in (readline.__doc__ or ""):
+        readline.parse_and_bind("bind ^I rl_complete")       # macOS's readline
+    else:
+        readline.parse_and_bind("tab: complete")
 
 
 # Commands chat runs exactly as the terminal does: /plan today == curie plan today
@@ -603,9 +665,13 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
         print("\n" + bold(f"{it['id']}. ") + (dim(f"[{it['topic']}] ") if kind == "diagnostic" else "")
               + _wrap(it["question"]))
         letters = "ABCD"[:len(it["options"])]
-        for L, o in zip(letters, it["options"]):
-            print(f"   {L}  {o}")
-        pick = _pick(letters)
+        if menu.interactive():
+            pick = menu.pick(it["options"], keys=letters.lower(), style=_MENU_STYLE,
+                             hint="A–D or ↑↓ + Enter · q to stop")
+        else:
+            for L, o in zip(letters, it["options"]):
+                print(f"   {L}  {o}")
+            pick = _pick(letters)
         if pick is None:
             c.store.finish_quiz(qid, score)
             print(dim(f"stopped — {score} right so far"))
@@ -1269,6 +1335,8 @@ def main(argv=None):
         s = sub.add_parser(name, help=h)
         if name == "ask":
             s.add_argument("question", nargs="+")
+        else:
+            s.add_argument("--start", help=argparse.SUPPRESS)   # a first message (from the home screen)
         s.add_argument("--debug", action="store_true")
         s.add_argument("--quiet", action="store_true", help="don't show the live steps")
         s.set_defaults(fn=fn)
@@ -1349,6 +1417,15 @@ def main(argv=None):
     s.add_argument("file", help="a questions file (made for you if it doesn't exist)")
     s.set_defaults(fn=cmd_eval)
 
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv and menu.interactive():
+        from . import home                     # `curie` on its own: the arrow-key home screen
+        try:
+            return home.run()
+        except KeyboardInterrupt:
+            print()
+            return 0
     a = ap.parse_args(argv)
     if not getattr(a, "fn", None):
         ap.print_help()

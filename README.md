@@ -35,6 +35,24 @@ curie new "Chem paper 2"              # makes ~/Curie/Chem paper 2/ and opens it
 curie chat
 ```
 
+## The easy way: just type `curie`
+
+`curie` on its own opens a home screen you drive with the arrow keys (or 1–9 to jump,
+q to go back). First time, it walks you through setup. After that it shows your
+notebook, open gaps and what's left of today's plan, and a ★ suggestion at the top:
+the one thing worth doing now (add notes, today's plan block, your strongest gap, the
+diagnostic). Every menu item runs the same command you could type, so nothing is
+hidden behind it.
+
+- **Quiz answers**: press A–D, or arrow and Enter. q stops and saves.
+- **Study plan**: pick a block of today's plan to start it (a lesson in chat, a quiz,
+  flashcards), then tick it off.
+- **Gaps**: pick one to re-learn it or close it.
+- **In chat**: just type, including "quiz me on bonding" or "make flashcards". A `/`
+  on its own lists every command; Tab completes them; `/exit` goes back home.
+
+`CURIE_PLAIN=1` swaps the arrow menus for numbered lists (for screen readers or odd terminals).
+
 ## Notebooks
 
 Like sessions in the web app. Each notebook is a folder in `~/Curie` (or `$CURIE_NOTEBOOKS`):
