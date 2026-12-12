@@ -64,6 +64,10 @@ ROUTES = {   # message text -> what the fake router says
     "10 question test": {"can_answer": False, "skill": "test", "target": "osmosis", "count": 10},
     "who will win the world cup": {"can_answer": False, "skill": "off_topic"},
     "world cup winners": {"can_answer": False, "skill": "documents", "target": "world cup"},
+    "what is newton's second law": {"can_answer": True, "skill": "documents",
+                                    "answer": "F = ma: force equals mass times acceleration."},
+    "thanks!": {"can_answer": True, "skill": "documents", "answer": "Any time!"},
+    "quiz me on enzymes please": {"can_answer": False, "skill": "quiz"},
     "draw the water potential": {"can_answer": False, "skill": "diagram", "target": "water potential"},
 }
 
@@ -680,6 +684,52 @@ check("getting it right doubles its half-life", row["half_life_days"] == 2
       and Store.strength(row, now=row["last_right_at"] + 2 * 86400) == 0.5)
 check("curie gaps", run("gaps", "--all").returncode == 0)
 check("curie web without setup explains itself", "isn't set up" in run("web", "osmosis").stdout)
+
+# ── the audit: B1–B5 ────────────────────────────────────────────────────────
+print("audit fixes")
+from curie_core import tutor as _tutor  # noqa: E402
+import prompts  # noqa: E402
+CALLS.clear()
+r = c.ask("what is newton's second law")
+check("B1: a short FACTUAL router answer is not shown; the tutor answers from the notes",
+      "tutor" in CALLS and "F = ma" not in r["answer"])
+check("B1: a social message still gets the router's quick reply", c.ask("thanks!")["answer"] == "Any time!")
+check("B1: practice without a router subject keeps the subject, not the asking words",
+      c.ask("quiz me on enzymes please")["action"]["topic"] == "enzymes")
+fixes, nw = _tutor._sort_problems('WRONG: "Water moves to the dilute side." → it moves to the concentrated side\n'
+                                  'NOTES_WRONG: "osmosis moves solute" → osmosis is the movement of water')
+check("B2: typed problems are sorted: fixes for the tutor, the notes' own mistakes apart",
+      fixes == ['WRONG: "Water moves to the dilute side." → it moves to the concentrated side']
+      and nw == [("osmosis moves solute", "osmosis is the movement of water")])
+_real_review = c._review
+c._review = lambda *a, **k: {"supported": True, "taught": True, "note": "", "problems": "",
+                             "fixes": [], "notes_wrong": [("osmosis moves solute", "osmosis moves water")]}
+CALLS.clear()
+r = c.ask("explain osmosis")
+c._review = _real_review
+check("B2: when only the NOTES are wrong the answer stands, nothing is rewritten, and it's filed as a gap",
+      "revise" not in CALLS and r["answer"].startswith("Osmosis is water")
+      and any(g["description"] == "osmosis moves solute" for g in c.store.open_misconceptions(limit=100)))
+check("B2: the reviewer is told the notes can be wrong", "NOTES_WRONG" in prompts.get("_CLI_REVIEW_SYSTEM")
+      and "notes win" not in prompts.get("_CLI_REVISE"))
+check("B3: with no router subject, practice is about the notes' subject, not the student's sentence",
+      _tutor._subject_of("isn't osmosis when salt moves in?", [{"text": "Osmosis is the movement of water"}])
+      == "osmosis movement water")
+import builtins as _bi  # noqa: E402
+_real_in = _bi.input
+def _eof(*_a):
+    raise EOFError
+_bi.input = _eof
+from curie_core import cli as _cli  # noqa: E402
+check("B4: Ctrl+D at a quiz answer stops the quiz (no answer, no gap)", _cli._pick("ABCD") is None)
+check("B4: Ctrl+D at 'want a quiz? [y]' is a no", _cli._ask_input("y/n", "y", eof="n") == "n")
+check("B4: Ctrl+D in a menu goes back", _menu.pick(["a", "b"], keys="ab") is None)
+_bi.input = _real_in
+ps = [{"name": "chapter4.pdf", "page": "p.2"}, {"name": "chapter4.pdf", "page": "p.5"},
+      {"name": "notes.md", "page": ""}]
+check("B5: citations keep the pages, and only pages a passage really came from",
+      _tutor._cite(["chapter4.pdf p.5", "chapter4.pdf p.2", "chapter4.pdf p.9", "notes.md"], ps)
+      == ["chapter4.pdf p.2, p.5", "notes.md"])
 
 # ── the look: colours, the pen, the openings ───────────────────────────────
 print("look")

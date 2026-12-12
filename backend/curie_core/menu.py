@@ -49,6 +49,8 @@ def _read_key() -> str:
     fd = sys.stdin.fileno()
     if True:
         ch = os.read(fd, 1)
+        if ch == b"":                      # end of input (stdin closed): a stop, never an answer
+            return "back"
         if ch == b"\x1b":
             # Arrow keys arrive as ESC [ A; a lone ESC means "back".
             seq = b""
@@ -91,9 +93,9 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
             print(f"  {tag}. {label}" + (dim(f"  {detail}") if detail else ""))
         try:
             ans = input("  " + ("letter" if keys else "number") + " (Enter to go back): ").strip().lower()
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
             return None
-        if keys and len(ans) == 1 and ans in keys[:len(rows)]:
+        if keys and len(ans) == 1 and ans in keys[:len(rows)]:  # (len 1: see above)
             return keys.index(ans)
         return int(ans) - 1 if ans.isdigit() and 1 <= int(ans) <= len(rows) else None
 
@@ -136,7 +138,8 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
                 cur = (cur + 1) % len(rows)
             elif k == "enter":
                 return cur
-            elif keys and k.lower() in keys[:len(rows)]:
+            elif keys and len(k) == 1 and k.lower() in keys[:len(rows)]:
+                # len 1: "" is "in" every string, and used to pick A on end of input
                 cur = keys.index(k.lower())
                 draw()
                 return cur

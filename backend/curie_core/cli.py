@@ -80,11 +80,14 @@ def _wrap(text, indent=""):
     return "\n".join(out)
 
 
-def _ask_input(prompt, default=""):
+def _ask_input(prompt, default="", eof=None):
+    """Read a line. Enter gives `default`. Ctrl+D (end of input) gives `eof` when
+    it's set: a stop, so it can't quietly say yes to a quiz or count as an answer."""
     try:
         v = input(f"{prompt}{f' [{default}]' if default else ''}: ").strip()
     except EOFError:
-        v = ""
+        print()
+        return default if eof is None else eof
     return v or default
 
 
@@ -480,6 +483,8 @@ def _show_turn(c, r, debug, tv=None):
                     print("  " + ln)
         else:
             print(look.fg("pink", "✎ reviewer: " + (rv.get("note") or "some of that isn't in your notes")))
+    for claim, right in (rv or {}).get("notes_wrong") or []:
+        print(look.fg("pink", f"✎ your notes may be wrong here: they say \"{claim}\" — {right}"))
     if rv and rv.get("taught") is False:
         print(look.fg("pink", "✎ reviewer: that reply didn't really teach it — ask again, or try a quiz"))
     g = r.get("gap")
@@ -530,7 +535,7 @@ def _run_action(c, action, session_debug):
         n, topic = action.get("count") or (5 if kind == "quiz" else 10), action.get("topic") or ""
         what = (f"{n}-question quiz" if kind == "quiz" and n > 1 else
                 "practice question" if kind == "quiz" else f"{n} flashcards")
-        if not asked and _ask_input(f"\nWant a {what} on {topic[:60]!r}? y/n", "y") != "y":
+        if not asked and _ask_input(f"\nWant a {what} on {topic[:60]!r}? y/n", "y", eof="n") != "y":
             return
         if kind == "quiz":
             diff = action.get("difficulty") if action.get("difficulty") in quizmod.DIFFICULTY else "medium"
@@ -540,7 +545,7 @@ def _run_action(c, action, session_debug):
     elif kind == "web":
         if not config.web_url(c.cfg):
             print(dim("(web search isn't set up — `curie setup` to add Firecrawl)"))
-        elif asked or _ask_input(f"\nSearch the web for {action['query'][:60]!r}? y/n", "n") == "y":
+        elif asked or _ask_input(f"\nSearch the web for {action['query'][:60]!r}? y/n", "n", eof="n") == "y":
             _web(c, action["query"], add=2)
 
 
@@ -681,7 +686,7 @@ _CHAT_COMMANDS = ("plan", "diagnostic", "flashcards", "fix", "review", "next")
 def _pick(letters):
     """Read one answer letter. None means stop (q or an empty line)."""
     while True:
-        pick = _ask_input("   answer").upper()[:1]
+        pick = _ask_input("   answer", eof="Q").upper()[:1]
         if pick in letters:
             return letters.index(pick)
         if pick == "Q" or pick == "":
