@@ -237,6 +237,14 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(200, {"embeddings": [_vec(t) for t in body["input"]]})
         if self.path.endswith("/chat/completions"):
             BODIES.append(body)
+            if body.get("model") == "tiny":              # Groq's free tier, shrunk: 3,000 tokens a request
+                asked = sum(len(str(m.get("content") or "")) for m in body["messages"]) // 4 \
+                    + body.get("max_tokens", 0)
+                if asked > 3000:
+                    return self._send(413, {"error": {"message": (
+                        "Request too large for model `tiny` in organization `o` service tier `on_demand` on "
+                        f"tokens per minute (TPM): Limit 3000, Requested {asked}, please reduce your "
+                        "message size and try again."), "type": "tokens", "code": "rate_limit_exceeded"}})
             if body.get("model") == "cutoff" and body.get("max_tokens", 0) < 3000:
                 return self._send(200, {"choices": [{"message": {"content": '{"answer": "half'},
                                                      "finish_reason": "length"}],
@@ -519,6 +527,31 @@ check("durations parse", prov._duration("1m2.5s") == 62.5 and prov._duration("45
 check("rate-limit headers are read", prov._limits_from({"x-ratelimit-limit-tokens": "8000",
       "x-ratelimit-remaining-tokens": "1200", "x-ratelimit-reset-tokens": "6.5s"})
       == {"tpm_limit": 8000, "tpm_left": 1200, "tpm_reset": 6.5})
+e = prov._too_large(_Resp("Request too large for model `openai/gpt-oss-120b` in organization `o` service tier "
+                         "`on_demand` on tokens per minute (TPM): Limit 8000, Requested 9174, please reduce "
+                         "your message size and try again."))
+check("a 413 is read: its limit and size, and never waited for", e.never_fits and e.limit == 8000
+      and e.asked == 9174 and not e.wait)
+tiny = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",
+                                          small="tiny", large="tiny")]})
+big = [{"role": "system", "content": "SYSTEM PROMPT " * 300}]
+for i in range(6):
+    big += [{"role": "user", "content": f"old question {i} " * 150},
+            {"role": "assistant", "content": f"old answer {i} " * 300}]
+big.append({"role": "user", "content": "STUDY MATERIAL\n\"\"\"\n" + "\n\n".join(
+    f"passage {i}: " + "osmosis moves water " * 60 for i in range(8)) + "\n\"\"\"\n\nTHE STUDENT'S MESSAGE:\nwhat is osmosis?"})
+n0 = len(BODIES)
+out = tiny.text("tutor", "large", big, max_tokens=600)
+sent = BODIES[-1]["messages"]
+check("a request too big for the model's whole limit is trimmed to fit and answered", bool(out)
+      and tiny.trace[-1].get("trimmed") and not tiny.trace[-1].get("error"))
+check("trimming keeps the system prompt and the student's message whole",
+      sent[0] == big[0] and sent[-1]["content"].endswith("THE STUDENT'S MESSAGE:\nwhat is osmosis?")
+      and len(sent) < len(big))
+n1 = len(BODIES)
+tiny.text("tutor", "large", big, max_tokens=600)
+check("once the limit is known, the next request is trimmed before it is sent (no second 413)",
+      len(BODIES) - n1 == 1)
 seen = []
 from curie_core.steps import StepView  # noqa: E402
 import io  # noqa: E402
