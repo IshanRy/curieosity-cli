@@ -70,6 +70,18 @@ def prune(store) -> list:
     return gone
 
 
+def forget_reads(store, nb) -> int:
+    """Make the next sync read every file in this notebook from scratch (passages it only
+    had from here are dropped; ones shared with another notebook stay there). -> files"""
+    files = store.notebook_files(nb["id"])
+    for f in files:
+        store.unlink_file(nb["id"], f["rel_path"])
+        if f["source_id"]:
+            if not store._all("SELECT 1 FROM notebook_files WHERE source_id = ? LIMIT 1", (f["source_id"],)):
+                store.remove_source(f["source_id"])
+    return len(files)
+
+
 def discover(store) -> list:
     """Every notebook whose folder exists, registering folders made by hand in Finder."""
     known = {nb["path"]: nb for nb in store.notebooks()}

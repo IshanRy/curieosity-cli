@@ -418,6 +418,15 @@ def cmd_add(a):
 
 
 def cmd_sources(a):
+    if getattr(a, "reread", False):
+        c = _curie()
+        nb = _notebook(c, create=False)
+        if nb is None:
+            sys.exit("No notebook open.")
+        n = nbmod.forget_reads(c.store, nb)
+        print(dim(f"reading {n} file{'s' if n != 1 else ''} again, pictures included…"))
+        _sync(c, nb)
+        return
     c = _curie(need_model=False)
     nb = _notebook(c, create=False)
     if nb is None:
@@ -1563,7 +1572,10 @@ def main(argv=None):
     s.add_argument("paths", nargs="+")
     s.set_defaults(fn=cmd_add)
 
-    sub.add_parser("sources", help="what's in the open notebook").set_defaults(fn=cmd_sources)
+    s = sub.add_parser("sources", help="what's in the open notebook")
+    s.add_argument("--reread", action="store_true",
+                   help="read every file again (e.g. to pick up the pictures in ones read before)")
+    s.set_defaults(fn=cmd_sources)
 
     s = sub.add_parser("search", help="show the passages a question would use")
     s.add_argument("query")

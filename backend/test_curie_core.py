@@ -900,6 +900,10 @@ if _made:
     check("…and read on a later run once the limit has passed",
           any(e["name"] == "graph2.png" and e["kind"] in ("added", "updated") for e in evs)
           and not c.store._all("SELECT 1 FROM cache WHERE key LIKE 'figpending:%'"))
+    n_before = len(c.store.notebook_files(pnb["id"]))
+    check("sources --reread reads a notebook again from scratch",
+          _nbm.forget_reads(c.store, pnb) == n_before and not c.store.notebook_files(pnb["id"])
+          and any(e["kind"] == "added" for e in _nbm.sync(c, pnb)))
     for p_ in c.llm.chain:
         p_["vision"] = ""
 
