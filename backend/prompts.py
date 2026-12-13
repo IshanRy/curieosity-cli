@@ -29,8 +29,8 @@ import os
 import re
 import threading
 
-# Inside the curie_core package so an installed copy (pip / uv tool) ships it too.
-_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "curie_core", "prompts.md")
+# Inside the curieosity_core package so an installed copy (pip / uv tool) ships it too.
+_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "curieosity_core", "prompts.md")
 
 # A prompt is the body of a fenced block that FOLLOWS a level-2 heading. Four
 # backticks, so a prompt may itself contain an ordinary ``` example without

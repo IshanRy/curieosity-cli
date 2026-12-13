@@ -68,11 +68,11 @@ def _same_topic(a, b) -> bool:
     return bool(a) and bool(b) and (a == b or a in b or b in a)
 
 
-def record(curie, description: str, correction: str = "", origin: str = "chat",
+def record(curieosity, description: str, correction: str = "", origin: str = "chat",
            topic: str = "", why: str = "") -> dict:
     """File a gap, or count it again if it's one already on record (re-opening it if it
     had been resolved). -> {id, description, new, reopened}"""
-    store, llm = curie.store, curie.llm
+    store, llm = curieosity.store, curieosity.llm
     model = llm.embed_model()
     vec = None
     if model:
@@ -100,7 +100,7 @@ def record(curie, description: str, correction: str = "", origin: str = "chat",
     # Close calls go to the small model: the same wrong principle in a different example
     # ("the car needs a forward force" / "the spaceship will stop") is one gap, not two.
     close.sort(key=lambda x: -x[0])
-    g = _same_as(curie, description, [g for _, g in close[:4]])
+    g = _same_as(curieosity, description, [g for _, g in close[:4]])
     if g:
         return _count_again(store, g)
     mid = store.add_misconception(description, correction, topic, origin, why=why,
@@ -114,13 +114,13 @@ def _count_again(store, g) -> dict:
     return {"id": g["id"], "description": g["description"], "new": False, "reopened": reopened}
 
 
-def _same_as(curie, description, candidates):
+def _same_as(curieosity, description, candidates):
     """The candidate that's the same misconception as `description`, by the small model. Or None."""
     if not candidates:
         return None
     listing = "\n".join(f"[{i}] {g['description'][:220]}" for i, g in enumerate(candidates))
     try:
-        out = curie.llm.text("gap_same", "small", [
+        out = curieosity.llm.text("gap_same", "small", [
             {"role": "system", "content": prompts.get("_CLI_SAME_GAP")},
             {"role": "user", "content": f"NEW: {description[:300]}\n\nON RECORD:\n{listing}"}],
             max_tokens=40, temperature=0.0)
@@ -132,12 +132,12 @@ def _same_as(curie, description, candidates):
     return None
 
 
-def relevant(curie, text: str, k: int = RELEVANT_K) -> list:
+def relevant(curieosity, text: str, k: int = RELEVANT_K) -> list:
     """The open gaps most related to `text`, best first. -> [(row, score)]"""
-    open_ = curie.store.open_misconceptions(limit=500)
+    open_ = curieosity.store.open_misconceptions(limit=500)
     if not open_ or not str(text or "").strip():
         return []
-    llm, store = curie.llm, curie.store
+    llm, store = curieosity.llm, curieosity.store
     model = llm.embed_model()
     qv = None
     if model:
@@ -166,7 +166,7 @@ def relevant(curie, text: str, k: int = RELEVANT_K) -> list:
     return scored[:k]
 
 
-def matches(curie, about: str, candidates: list) -> list:
+def matches(curieosity, about: str, candidates: list) -> list:
     """Ids of the gaps in `candidates` (rows) that name the same misunderstanding as
     `about`. Word overlap proposes, the small model confirms."""
     proposed = [g for g in candidates if _same_gap(f"{g['description']} {g['topic']}", about)]
@@ -175,7 +175,7 @@ def matches(curie, about: str, candidates: list) -> list:
     strict = [g["id"] for g in proposed if _same_gap(g["description"], about, thresh=0.6)]
     listing = "\n".join(f"[{i}] {g['description'][:200]}" for i, g in enumerate(proposed))
     try:
-        v = curie.llm.json("gap_match", "small", [
+        v = curieosity.llm.json("gap_match", "small", [
             {"role": "system", "content": prompts.get("_GAP_MATCH_PROMPT")},
             {"role": "user", "content": f"Reference: {about[:300]}\n\nCandidates:\n{listing}"}],
             max_tokens=250, temperature=0.0)
@@ -195,19 +195,19 @@ def matches(curie, about: str, candidates: list) -> list:
     return out
 
 
-def credit_matching(curie, about: str) -> list:
+def credit_matching(curieosity, about: str) -> list:
     """A right answer about `about`: credit the open gaps it really is about.
     -> descriptions of the gaps that closed."""
     closed = []
-    open_ = curie.store.open_misconceptions(limit=200)
-    for mid in matches(curie, about, open_):
-        if curie.store.credit_misconception(mid):
-            row = curie.store.misconception(mid)
+    open_ = curieosity.store.open_misconceptions(limit=200)
+    for mid in matches(curieosity, about, open_):
+        if curieosity.store.credit_misconception(mid):
+            row = curieosity.store.misconception(mid)
             closed.append(row["description"] if row else str(mid))
     return closed
 
 
-def diagnose(curie, item: dict, chosen: str) -> dict:
+def diagnose(curieosity, item: dict, chosen: str) -> dict:
     """Name the belief behind one wrong multiple-choice answer.
     -> {gap, why} (falls back to a plain description if no model answers)."""
     fallback = {"gap": f"Picked “{chosen}” for: {item['question']}", "why": ""}
@@ -215,7 +215,7 @@ def diagnose(curie, item: dict, chosen: str) -> dict:
          "your_answer": chosen, "correct_answer": item.get("answer", ""),
          "difficulty": item.get("difficulty", "")}
     try:
-        v = curie.llm.json("diagnose", "small", [
+        v = curieosity.llm.json("diagnose", "small", [
             {"role": "system", "content": prompts.get("_DIAGNOSE_SYSTEM_PROMPT") + "\n\n"
              + prompts.get("_CLI_BELIEF_RULE")},
             {"role": "user", "content": "Questions they got wrong:\n" + json.dumps([q], ensure_ascii=False)}],
@@ -232,10 +232,10 @@ def diagnose(curie, item: dict, chosen: str) -> dict:
     return {"gap": gap, "why": why}
 
 
-def review_day(curie, since: float) -> dict:
+def review_day(curieosity, since: float) -> dict:
     """Group every mistake since `since` into its underlying weaknesses.
     -> {mistakes, areas: [{topic, why, fix}]}"""
-    rows = curie.store.attempts_since(since)
+    rows = curieosity.store.attempts_since(since)
     wrong = []
     for a in rows:
         if a["correct"]:
@@ -247,12 +247,12 @@ def review_day(curie, since: float) -> dict:
         it = items.get(a["item"]) or {}
         wrong.append(f"- Q: {it.get('question', '?')[:200]} | they answered: {a['answer'][:120]}"
                      f" | correct: {str(it.get('answer', '?'))[:120]}")
-    for g in curie.store.open_misconceptions(limit=200):
+    for g in curieosity.store.open_misconceptions(limit=200):
         if (g["last_seen_at"] or g["created_at"] or 0) >= since and g["origin"] == "chat":
             wrong.append(f"- said in chat: {g['description'][:200]}")
     if not wrong:
         return {"mistakes": 0, "areas": []}
-    v = curie.llm.json("day_review", "small", [
+    v = curieosity.llm.json("day_review", "small", [
         {"role": "system", "content": prompts.get("_OVERNIGHT_SYSTEM")},
         {"role": "user", "content": "Today's mistakes:\n" + "\n".join(wrong[:60])}],
         max_tokens=700, temperature=0.2)

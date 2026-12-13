@@ -2,7 +2,7 @@
 
 An 8-bit pen (pink body, blue cap, white nib) slides in, crosses out the wrong
 words in the answer already on screen, writes the fix in pink right after them,
-and leaves. The crossings-out stay in scrollback: what Curie got wrong and what
+and leaves. The crossings-out stay in scrollback: what Curieosity got wrong and what
 it changed it to is the teaching moment. The ink is pink (it's about the
 answer you were given), red is kept for real failures.
 

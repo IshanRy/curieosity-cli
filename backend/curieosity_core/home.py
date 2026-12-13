@@ -1,7 +1,7 @@
-"""`curie` on its own: a home screen you drive with the arrow keys.
+"""`curieosity` on its own: a home screen you drive with the arrow keys.
 
-Everything here runs the same commands as the terminal does (`curie quiz …`,
-`curie plan done 2` …) through cli.main, so a menu can never drift from what
+Everything here runs the same commands as the terminal does (`curieosity quiz …`,
+`curieosity plan done 2` …) through cli.main, so a menu can never drift from what
 the commands really do. It only saves you remembering and typing them.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ def pick(items, title="", hint="", start=0):
 
 
 def run_cmd(*argv, wait=True):
-    """Run a curie command as if it were typed, then come back here."""
+    """Run a curieosity command as if it were typed, then come back here."""
     cli = _ui()
     print()
     try:
@@ -245,7 +245,7 @@ def gaps_menu(c, nb):
 def open_folder(nb):
     cli = _ui()
     if nbmod.reveal(nb["path"]):
-        print(cli.dim(f"\nOpened {nb['path']} in Finder. Drop your notes in; Curie reads them next time."))
+        print(cli.dim(f"\nOpened {nb['path']} in Finder. Drop your notes in; Curieosity reads them next time."))
     else:
         print(f"\nPut your notes in: {nb['path']}")
     menu.pause(cli.dim)
@@ -285,12 +285,12 @@ def settings_menu(c):
     while True:
         cfg = config.load()
         notes_only = bool(cfg.get("notes_only"))
-        rows = [("Check everything works", "curie doctor"),
-                ("Change models or API keys", "curie setup"),
+        rows = [("Check everything works", "curieosity doctor"),
+                ("Change models or API keys", "curieosity setup"),
                 (f"Answers: {'notes only' if notes_only else 'notes + general knowledge'}",
                  "Enter to switch"),
-                ("Why was the last answer like that?", "curie trace"),
-                ("Every command", "curie --help")]
+                ("Why was the last answer like that?", "curieosity trace"),
+                ("Every command", "curieosity --help")]
         i = pick(rows, title="\nSettings")
         if i is None:
             return
@@ -327,7 +327,7 @@ def _first_run(cli):
     if not configured:
         if not opening.fits():
             menu.clear()
-            print(cli.bold("Welcome to Curie.") + " First, which models should it use? (You can change this later.)\n")
+            print(cli.bold("Welcome to Curieosity.") + " First, which models should it use? (You can change this later.)\n")
         run_cmd("setup", wait=False)
         if not config.load().get("providers"):
             return False
@@ -344,7 +344,7 @@ def run():
         return 0
     last = 0
     while True:
-        c = cli._curie(need_model=False)
+        c = cli._curieosity(need_model=False)
         nb = cli._notebook(c)
         plan, done, _ = planner.current(c, nb)
         todo = cli._today_blocks(plan, done) if plan else []
@@ -354,12 +354,12 @@ def run():
         sug_label, sug_action = suggestion(c, nb, plan, todo, gaps)
         items = [
             ("★ " + sug_label, "suggested"),
-            ("Chat with Curie", "ask anything about your notes"),
+            ("Chat with Curieosity", "ask anything about your notes"),
             ("Quiz me", "marked as you go; mistakes become gaps"),
             ("Study plan", f"{len(todo)} left today" if plan else "not made yet"),
             ("Flashcards", "reviewed here, saved for Anki"),
             ("My gaps", f"{len(gaps)} open" if gaps else "none yet"),
-            ("Today's mistakes, explained", "curie review"),
+            ("Today's mistakes, explained", "curieosity review"),
             ("Notebook", f"{nb['name']} · switch, new, add files"),
             ("Settings", "models, notes-only, health check"),
         ]

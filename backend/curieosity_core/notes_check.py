@@ -1,9 +1,9 @@
 """Read the student's notes for mistakes: facts that are wrong, and files that disagree.
 
-Curie teaches from your notes, and your notes are where your misconceptions live. The
+Curieosity teaches from your notes, and your notes are where your misconceptions live. The
 reviewer catches a wrong passage only when an answer happens to touch it; this reads
-the notebook on purpose (`curie check`, or "do my notes disagree?" in chat). Each wrong
-idea is filed as a gap, so quizzes and `curie fix` work on it.
+the notebook on purpose (`curieosity check`, or "do my notes disagree?" in chat). Each wrong
+idea is filed as a gap, so quizzes and `curieosity fix` work on it.
 """
 from __future__ import annotations
 
@@ -36,12 +36,12 @@ def _batches(passages):
     return out
 
 
-def check(curie, about: str = "") -> dict:
+def check(curieosity, about: str = "") -> dict:
     """-> {problems: [...], checked: passages read, total: passages in the notebook, gaps: [...]}"""
-    everything = _all_passages(curie.store)
+    everything = _all_passages(curieosity.store)
     total = len(everything)
     if about.strip():
-        chosen = retrieve.search(curie.store, curie.llm, about, k=24)
+        chosen = retrieve.search(curieosity.store, curieosity.llm, about, k=24)
         chosen = [{"name": p["name"], "page": p.get("page") or "", "text": p["text"]} for p in chosen]
     else:
         chosen = everything
@@ -49,7 +49,7 @@ def check(curie, about: str = "") -> dict:
     checked = sum(len(b) for b in batches)
     problems = []
     for b in batches:
-        v = curie.llm.json("notes_check", "large", [
+        v = curieosity.llm.json("notes_check", "large", [
             {"role": "system", "content": prompts.get("_CLI_NOTES_CHECK")},
             {"role": "user", "content": "THE STUDENT'S NOTES:\n\n" + "\n\n".join(b)}],
             max_tokens=1500, temperature=0.0)
@@ -60,5 +60,5 @@ def check(curie, about: str = "") -> dict:
     for p in problems:
         belief = p["belief"] or (p["says"] if p["kind"] == "wrong" else "")
         if belief:
-            gaps.append(curie.record_gap(belief, p["right"], "notes", topic=about))
+            gaps.append(curieosity.record_gap(belief, p["right"], "notes", topic=about))
     return {"problems": problems, "checked": checked, "total": total, "gaps": gaps}

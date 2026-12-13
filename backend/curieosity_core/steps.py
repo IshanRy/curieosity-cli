@@ -1,4 +1,4 @@
-"""The live step view: one line per thing Curie does for a message, as it happens.
+"""The live step view: one line per thing Curieosity does for a message, as it happens.
 
     ✓ route     groq · openai/gpt-oss-20b    2,061 → 38 tok   0.8s   7,100/8,000 tok/min left
     ✓ find      3 passages from 2 files · keywords + meaning   40ms
@@ -23,7 +23,7 @@ What each step is:
   diagnose  small model: names the belief behind a wrong quiz answer
   match gap small model: confirms a right answer really is about an open gap
   cards     large model: flashcards
-  teach     large model: a re-teaching explanation (curie fix)
+  teach     large model: a re-teaching explanation (curieosity fix)
 """
 from __future__ import annotations
 

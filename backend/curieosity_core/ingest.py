@@ -1,4 +1,4 @@
-"""Reading a file into passages Curie can search.
+"""Reading a file into passages Curieosity can search.
 
 In the web app this runs in the BROWSER (pdf.js, the docx/pptx readers, MiniLM
 embeddings on the device), so the server never had a copy of it. Locally it has
@@ -200,7 +200,7 @@ def read_file(path: str, see=None) -> list:
     if not chunks:
         if path.lower().endswith(".pdf") or path.lower().endswith(IMAGES):
             raise IngestError("No text could be read from this — it's a scan or a picture, and there's no "
-                              "OCR here (Mac only: pip install ocrmac) or vision model (`curie setup` with "
+                              "OCR here (Mac only: pip install ocrmac) or vision model (`curieosity setup` with "
                               "Gemini or Groq) to read it.")
         raise IngestError("There's no readable text in this file.")
     return chunks

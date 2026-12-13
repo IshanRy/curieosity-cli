@@ -23,7 +23,7 @@ BACK = None
 
 def interactive() -> bool:
     return (termios is not None and sys.stdin.isatty() and sys.stdout.isatty()
-            and os.environ.get("CURIE_PLAIN") is None)
+            and os.environ.get("CURIEOSITY_PLAIN") is None)
 
 
 class _Raw:

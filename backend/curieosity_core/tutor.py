@@ -31,9 +31,9 @@ _P = prompts.get
 
 
 def _skip(step: str) -> bool:
-    """CURIE_SKIP=review,router_answer,gaps turns pipeline steps off for a swap test."""
+    """CURIEOSITY_SKIP=review,router_answer,gaps turns pipeline steps off for a swap test."""
     import os
-    return step in {x.strip() for x in os.environ.get("CURIE_SKIP", "").split(",")}
+    return step in {x.strip() for x in os.environ.get("CURIEOSITY_SKIP", "").split(",")}
 
 
 # skill -> (what builds it, how many by default)
@@ -239,7 +239,7 @@ class AnswerStream:
             self.on_text(piece)
 
 
-class Curie:
+class Curieosity:
     last_pipeline: dict = {}
     on_answer = None        # the CLI sets this to show the answer as it is written
 
@@ -483,7 +483,7 @@ class Curie:
         what = ", ".join(n.rsplit(".", 1)[0] for n in names)
         return (f"**Your notes don't cover {about.strip().rstrip('?.')}.** "
                 + (f"This notebook has: {what}. " if what else "")
-                + "Add pages on it to the notebook folder (or `curie add`), or search the web for it.")
+                + "Add pages on it to the notebook folder (or `curieosity add`), or search the web for it.")
 
     def _review(self, message, answer, material, notes_only, pl):
         """The reviewer's verdict, with its problems sorted by kind:

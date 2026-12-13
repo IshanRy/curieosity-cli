@@ -1,13 +1,13 @@
-# How Curie is packaged, so `uv tool install` / `pipx install` / `pip install`
-# give you a `curie` command. install.sh is the one-line way to do that.
+# How Curieosity is packaged, so `uv tool install` / `pipx install` / `pip install`
+# give you a `curieosity` command. install.sh is the one-line way to do that.
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "curie-cli"
+name = "curieosity-cli"
 version = "0.3.0"
-description = "Curie, the study tutor, in your terminal: your notes, your keys, everything on your machine."
+description = "Curieosity, the study tutor, in your terminal: your notes, your keys, everything on your machine."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -30,13 +30,13 @@ dependencies = [
 embed = ["fastembed>=0.4,<1"]
 
 [project.scripts]
-curie = "curie_core.cli:main"
+curieosity = "curieosity_core.cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "backend" }
-packages = ["curie_core"]
+packages = ["curieosity_core"]
 # Shared with the web app's layout, so they stay top-level modules.
 py-modules = ["prompts", "study_plan", "remediation", "tokens"]
 
 [tool.setuptools.package-data]
-curie_core = ["prompts.md", "vendor/tiktoken/*.tiktoken"]
+curieosity_core = ["prompts.md", "vendor/tiktoken/*.tiktoken"]

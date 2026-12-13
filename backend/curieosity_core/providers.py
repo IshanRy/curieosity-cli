@@ -14,7 +14,7 @@ switches) before giving up on that provider, because small local servers reject
 parameters they do not know.
 
 Every call is logged to `trace` (agent, provider, model, tokens in/out, time),
-which `curie --debug` prints, the CLI's version of the web app's debug mode.
+which `curieosity --debug` prints, the CLI's version of the web app's debug mode.
 """
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def _embed_failure() -> str:
     if left <= 0:
         return ""
     return (f"the model download failed ({err.strip()[:120]}); paused for {int(left // 60) + 1} more "
-            f"min so commands don't stall — `curie doctor --retry-embedder` to try now")
+            f"min so commands don't stall — `curieosity doctor --retry-embedder` to try now")
 
 
 def clear_embed_failure() -> None:
@@ -141,10 +141,10 @@ class LLM:
         # A provider set up before vision existed gets its preset's vision model.
         self.chain = [dict(p, vision=config.PRESETS.get(p.get("name"), {}).get("vision", ""))
                       if "vision" not in p else p for p in self.chain]
-        # Swap tests: CURIE_SMALL / CURIE_LARGE put another model in that tier for this
-        # run only (config.json is untouched), e.g. CURIE_SMALL=openai/gpt-oss-120b.
+        # Swap tests: CURIEOSITY_SMALL / CURIEOSITY_LARGE put another model in that tier for this
+        # run only (config.json is untouched), e.g. CURIEOSITY_SMALL=openai/gpt-oss-120b.
         for tier in ("small", "large"):
-            m = os.environ.get(f"CURIE_{tier.upper()}")
+            m = os.environ.get(f"CURIEOSITY_{tier.upper()}")
             if m:
                 self.chain = [dict(p, **{tier: m}) for p in self.chain]
         self._saved = 0                 # how much of trace tracefile.save has written
@@ -177,7 +177,7 @@ class LLM:
 
     def _call(self, agent, tier, messages, *, json_mode, max_tokens, temperature, stream=None) -> str:
         if not self.chain:
-            raise NoModel("No model is set up. Run `curie setup` first.")
+            raise NoModel("No model is set up. Run `curieosity setup` first.")
         errors = []
         for p in self.chain:
             name = p.get("name", "?")
@@ -317,7 +317,7 @@ class LLM:
     def see(self, data_url: str, system: str, ask: str, max_tokens: int = 900) -> str:
         """What a vision model reads in one picture (a data: URL). Raises NoModel if none can."""
         if not self.can_see():
-            raise NoModel("No vision model is set up (`curie setup` with Gemini or Groq adds one).")
+            raise NoModel("No vision model is set up (`curieosity setup` with Gemini or Groq adds one).")
         out = self._call("vision", "vision", [
             {"role": "system", "content": system},
             {"role": "user", "content": [{"type": "text", "text": ask},
@@ -520,8 +520,8 @@ class LLM:
     def _embedder(self) -> dict:
         e = self.cfg.get("embedder") or {}
         e = dict(e) if isinstance(e, dict) else {"kind": str(e)}
-        if os.environ.get("CURIE_EMBEDDER"):          # local | provider | none (tests use this)
-            e["kind"] = os.environ["CURIE_EMBEDDER"]
+        if os.environ.get("CURIEOSITY_EMBEDDER"):          # local | provider | none (tests use this)
+            e["kind"] = os.environ["CURIEOSITY_EMBEDDER"]
         return e
 
     def local_embed_status(self) -> str:
@@ -607,7 +607,7 @@ class LLM:
 
     # ── health ──────────────────────────────────────────────────────────────
     def ping(self, p: dict) -> str:
-        """'ok' or why not, for `curie doctor` and setup."""
+        """'ok' or why not, for `curieosity doctor` and setup."""
         try:
             if p.get("kind") == "ollama":
                 r = httpx.get(p["base_url"].rstrip("/") + "/api/tags", timeout=5)
@@ -623,7 +623,7 @@ class LLM:
             if key:
                 headers["Authorization"] = f"Bearer {key}"
             elif p.get("key_env"):
-                return f"no key (set {p['key_env']} or run `curie setup`)"
+                return f"no key (set {p['key_env']} or run `curieosity setup`)"
             r = httpx.get(p["base_url"].rstrip("/") + "/models", headers=headers, timeout=8)
             if r.status_code in (401, 403):
                 return _refused(r.status_code, r)

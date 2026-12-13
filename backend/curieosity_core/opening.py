@@ -684,7 +684,7 @@ class First:
             lines += ["", look.fg("dim2", " " * 52 + "any key skips")]
         else:
             n = int((t - T_TEXT) / 18)
-            l1 = "welcome to curie."
+            l1 = "welcome to curieosity."
             l2a, l2b = ("let's get you set up  ›  ", "pick a model provider") if self.setup_next else \
                 ("good to see you.  ›  ", "here's your notebook")
             second = (look.fg("dim", l2a[: max(0, n - len(l1))])

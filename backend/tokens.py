@@ -19,7 +19,7 @@ How
 ---
 o200k_base, the tokenizer of the gpt-oss models that make up most of the Groq
 chain, counted locally with tiktoken. The vocabulary ships in the repo
-(curie_core/vendor/tiktoken/o200k_base.tiktoken, byte-identical to OpenAI's — tiktoken
+(curieosity_core/vendor/tiktoken/o200k_base.tiktoken, byte-identical to OpenAI's — tiktoken
 checks its SHA-256 on load) because tiktoken would otherwise download 3.6 MB on
 every cold start, and a failed download would take the counter with it.
 
@@ -40,7 +40,7 @@ import threading
 from typing import Any, Optional
 
 _VOCAB = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                      "curie_core", "vendor", "tiktoken", "o200k_base.tiktoken")
+                      "curieosity_core", "vendor", "tiktoken", "o200k_base.tiktoken")
 _URL = "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"
 
 _enc = None

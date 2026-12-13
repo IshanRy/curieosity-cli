@@ -3,7 +3,7 @@
     ✓ route ── ✓ find ── ⠂ write                                1.9s
       groq · openai/gpt-oss-120b · 5,174 tokens in
 
-The chain is Curie's real steps, not a generic spinner. When the first word of
+The chain is Curieosity's real steps, not a generic spinner. When the first word of
 the answer arrives the chain is erased and the answer streams in, in a blue
 gutter. Steps after it (check, remember) show as a chain under the answer and
 are erased too, so only the answer stays in scrollback.
@@ -320,7 +320,7 @@ class AddView:
                 got, bad = int(e.get("pictures_read") or 0), int(e.get("pictures_failed") or 0)
                 note = look.fg("dim", f"  · read {got} of {pics} picture{'s' if pics != 1 else ''}")
                 if bad and e.get("no_vision"):
-                    note += look.fg("warn", " (no vision model: `curie setup` with Gemini or Groq)")
+                    note += look.fg("warn", " (no vision model: `curieosity setup` with Gemini or Groq)")
                 elif bad:
                     note += look.fg("warn", " (the rest later: rate limit)")
             self.screen.draw([self._row(look.fg("blue", "+" if k == "added" else "~"), name, n, n, True)

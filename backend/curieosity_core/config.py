@@ -1,6 +1,6 @@
-"""Where Curie keeps its settings and data on this machine, and how it is set up.
+"""Where Curieosity keeps its settings and data on this machine, and how it is set up.
 
-Three ways to run, picked once in `curie setup`:
+Three ways to run, picked once in `curieosity setup`:
 
   local  Models on this machine (Ollama, llama.cpp, LM Studio). No account,
          no keys, nothing leaves the computer except web search, if switched on.
@@ -9,14 +9,15 @@ Three ways to run, picked once in `curie setup`:
   cloud  Curieosity's hosted models, behind a Firebase sign-in. NOT BUILT YET:
          it needs a device-login page on the website. Choosing it says so.
 
-Everything Curie keeps for itself lives in ~/.curie (override with CURIE_HOME):
+Everything Curieosity keeps for itself lives in ~/.curieosity (override with CURIEOSITY_HOME):
   config.json   this file's settings (mode 600 — it can hold API keys)
-  curie.db      your notes, chats, quizzes and misconceptions (SQLite)
+  curieosity.db your notes, chats, quizzes and misconceptions (SQLite)
   models/       the local embedding model, downloaded once (~67 MB)
 
-Your notebooks are ordinary folders in ~/Curie (override with CURIE_NOTEBOOKS):
-  ~/Curie/<notebook>/            drop your files here; Curie reads them itself
-  ~/Curie/<notebook>/generated/  what Curie makes for you: quizzes, as Markdown
+Your notebooks are ordinary folders in ~/Curieosity (override with CURIEOSITY_NOTEBOOKS;
+an existing ~/Curie, from when this was called Curie, keeps being used):
+  ~/Curieosity/<notebook>/            drop your files here; Curieosity reads them itself
+  ~/Curieosity/<notebook>/generated/  what Curieosity makes for you: quizzes, as Markdown
 
 Keys can also come from the environment (GROQ_API_KEY, GEMINI_API_KEY,
 OPENAI_API_KEY, OPENROUTER_API_KEY, FIRECRAWL_API_KEY); the environment wins,
@@ -29,12 +30,46 @@ import json
 import os
 import stat
 
-HOME = os.path.expanduser(os.environ.get("CURIE_HOME") or "~/.curie")
+
+def _home() -> str:
+    """~/.curieosity. Curieosity used to be Curie and kept its data in ~/.curie:
+    that folder is moved here the first time (nothing in it points at its own
+    path), and used where it is if it can't be moved."""
+    if os.environ.get("CURIEOSITY_HOME"):
+        return os.path.expanduser(os.environ["CURIEOSITY_HOME"])
+    new, old = os.path.expanduser("~/.curieosity"), os.path.expanduser("~/.curie")
+    if not os.path.exists(new) and os.path.isdir(old):
+        try:
+            os.rename(old, new)
+        except OSError:
+            return old
+    if (os.path.exists(os.path.join(new, "curie.db"))          # the database had the old name too
+            and not os.path.exists(os.path.join(new, "curieosity.db"))):
+        for ext in ("", "-wal", "-shm"):
+            try:
+                os.rename(os.path.join(new, "curie.db" + ext), os.path.join(new, "curieosity.db" + ext))
+            except OSError:
+                pass
+    return new
+
+
+def _notebooks_dir() -> str:
+    """~/Curieosity. An existing ~/Curie (from when this was Curie) is NOT moved: the
+    database knows each notebook by its full path, so it is kept where it is."""
+    if os.environ.get("CURIEOSITY_NOTEBOOKS"):
+        return os.path.expanduser(os.environ["CURIEOSITY_NOTEBOOKS"])
+    new, old = os.path.expanduser("~/Curieosity"), os.path.expanduser("~/Curie")
+    return old if not os.path.exists(new) and os.path.isdir(old) else new
+
+
+HOME = _home()
 CONFIG_PATH = os.path.join(HOME, "config.json")
-DB_PATH = os.path.join(HOME, "curie.db")
+DB_PATH = os.path.join(HOME, "curieosity.db")
+if not os.path.exists(DB_PATH) and os.path.exists(os.path.join(HOME, "curie.db")):
+    DB_PATH = os.path.join(HOME, "curie.db")      # the old name, where it couldn't be renamed
 MODELS_DIR = os.path.join(HOME, "models")
-NOTEBOOKS_DIR = os.path.expanduser(os.environ.get("CURIE_NOTEBOOKS") or "~/Curie")
-GENERATED = "generated"            # the subfolder of each notebook Curie writes into
+NOTEBOOKS_DIR = _notebooks_dir()
+GENERATED = "generated"            # the subfolder of each notebook Curieosity writes into
 
 # The local embedder: runs on this machine through fastembed (ONNX, no PyTorch,
 # native on Apple Silicon). BGE-small: 384 dimensions, ~67 MB, English.
@@ -94,7 +129,7 @@ DEFAULTS = {
     "web": {
         # Firecrawl: the hosted API with your key, or your own instance
         # (self-hosted needs no key — set base_url to it, e.g. http://localhost:3002).
-        # Empty = off, until `curie setup` switches it on.
+        # Empty = off, until `curieosity setup` switches it on.
         "base_url": "",
         "key": "",
     },

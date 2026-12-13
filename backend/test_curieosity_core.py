@@ -1,6 +1,6 @@
-"""End-to-end tests for curie_core (the local CLI's engine), against a fake model server.
+"""End-to-end tests for curieosity_core (the local CLI's engine), against a fake model server.
 
-    python backend/test_curie_core.py
+    python backend/test_curieosity_core.py
 
 No network, no real model: a small HTTP server stands in for both an
 OpenAI-compatible endpoint and Ollama's native API, and answers each agent the
@@ -24,15 +24,15 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-TMP = tempfile.mkdtemp(prefix="curie-test-")
-os.environ["CURIE_HOME"] = TMP
-os.environ["CURIE_NOTEBOOKS"] = os.path.join(TMP, "notebooks")   # never your real ~/Curie
-os.environ["CURIE_EMBEDDER"] = "provider"   # the fake server's embeddings, never a model download
+TMP = tempfile.mkdtemp(prefix="curieosity-test-")
+os.environ["CURIEOSITY_HOME"] = TMP
+os.environ["CURIEOSITY_NOTEBOOKS"] = os.path.join(TMP, "notebooks")   # never your real ~/Curieosity
+os.environ["CURIEOSITY_EMBEDDER"] = "provider"   # the fake server's embeddings, never a model download
 
-from curie_core import config, ingest, library, quiz, retrieve  # noqa: E402
-from curie_core.providers import LLM, NoModel  # noqa: E402
-from curie_core.store import Store  # noqa: E402
-from curie_core.tutor import Curie, _might_assert  # noqa: E402
+from curieosity_core import config, ingest, library, quiz, retrieve  # noqa: E402
+from curieosity_core.providers import LLM, NoModel  # noqa: E402
+from curieosity_core.store import Store  # noqa: E402
+from curieosity_core.tutor import Curieosity, _might_assert  # noqa: E402
 
 FAILS = []
 
@@ -165,7 +165,7 @@ def _reply(messages):
              "options": ["A) High water potential to low", "Low to high", "It does not move", "Only up"],
              "correct_index": 0, "explanation": "Water moves down its water potential gradient.",
              "description": asked[i % len(asked)] if asked else "direction of osmosis"} for i in range(n)]})
-    if "You are CurieOsity" in system:
+    if "You are Curieosity" in system:
         CALLS.append("tutor")
         TUTOR_SYSTEMS.append(system)
         TUTOR_USERS.append(user)
@@ -327,7 +327,7 @@ check("pptx slides keep their slide number", ingest.read_file(os.path.join(notes
 
 # ── library + retrieval ─────────────────────────────────────────────────────
 print("library and search")
-c = Curie(config.load(), Store(), LLM(config.load()))
+c = Curieosity(config.load(), Store(), LLM(config.load()))
 res = [library.add_file(c, f) for f in files]
 check("good files are added", sum(r["status"] == "added" for r in res) == 4)
 check("a corrupt file fails with a reason, and does not stop the folder",
@@ -379,7 +379,7 @@ st = c.student_state("why does sound need a medium? can it travel in a vacuum")
 check("with many gaps open, only the related ones are sent (at most 3)",
       "sound travels fastest" in st and "mitochondria" not in st and st.count("\n- ") <= 3)
 check("asking about your gaps gets all of them", c.student_state(every=True).count("\n- ") == 7)
-from curie_core import gaps as _g  # noqa: E402
+from curieosity_core import gaps as _g  # noqa: E402
 c.store._x("UPDATE misconceptions SET embedding = NULL, embed_model = NULL")
 _g.relevant(c, "sound in a vacuum")
 check("gaps saved without an embedding get one the first time they're searched",
@@ -430,20 +430,20 @@ out = oai.text("tutor", "large", [{"role": "user", "content": "hi"}], max_tokens
 check("an answer cut off at max_tokens is tried again with twice the room",
       [b["max_tokens"] for b in BODIES] == [500, 1000] and oai.trace[-1].get("first_try"))
 got = []
-raw = oai.json("tutor", "small", [{"role": "system", "content": "You are CurieOsity"},
+raw = oai.json("tutor", "small", [{"role": "system", "content": "You are Curieosity"},
                                   {"role": "user", "content": "explain osmosis"}],
                max_tokens=500, stream=got.append)
 check("a streamed call arrives in pieces and adds up to the whole answer",
       len(got) > 3 and raw and "Osmosis" in "".join(g for g in got if g)
       and "response_format" not in BODIES[-1] and BODIES[-1].get("stream"))
-from curie_core.tutor import AnswerStream  # noqa: E402
+from curieosity_core.tutor import AnswerStream  # noqa: E402
 seen = []
 c.on_answer = seen.append
 r = c.ask("explain osmosis")
 c.on_answer = None
 check("the tutor's answer is streamed as plain text, pulled out of its JSON",
       r["streamed"] and "".join(x for x in seen if x).startswith("Osmosis is water"))
-from curie_core import providers as _pv  # noqa: E402
+from curieosity_core import providers as _pv  # noqa: E402
 _pv._embed_failed("connection reset")
 check("a failed embedder download is remembered, so commands don't stall on it",
       "download failed" in _pv._embed_failure() and "paused" in _pv._embed_failure())
@@ -487,7 +487,7 @@ check("a topic the notes never mention is refused, not quizzed from the nearest 
 
 # ── no models at all ────────────────────────────────────────────────────────
 print("failure")
-dead = Curie({"providers": [config.provider("ollama", base_url=f"http://127.0.0.1:{DEAD}")]},
+dead = Curieosity({"providers": [config.provider("ollama", base_url=f"http://127.0.0.1:{DEAD}")]},
              Store(":memory:"), None)
 r7 = dead.ask("explain osmosis")
 check("when no model answers, the turn says so instead of crashing", "No model answered" in r7["answer"])
@@ -499,7 +499,7 @@ except NoModel:
 
 # ── rate limits, read the way Groq reports them ─────────────────────────────
 print("rate limits")
-from curie_core import providers as prov  # noqa: E402
+from curieosity_core import providers as prov  # noqa: E402
 
 
 class _Resp:
@@ -553,7 +553,7 @@ tiny.text("tutor", "large", big, max_tokens=600)
 check("once the limit is known, the next request is trimmed before it is sent (no second 413)",
       len(BODIES) - n1 == 1)
 seen = []
-from curie_core.steps import StepView  # noqa: E402
+from curieosity_core.steps import StepView  # noqa: E402
 import io  # noqa: E402
 buf = io.StringIO()
 sv = StepView(stream=buf)
@@ -566,44 +566,44 @@ check("the step view prints a failed step and the summary", "✗ write" in buf.g
 
 # ── the command line ────────────────────────────────────────────────────────
 print("cli")
-env = dict(os.environ, CURIE_HOME=TMP, NO_COLOR="1")
+env = dict(os.environ, CURIEOSITY_HOME=TMP, NO_COLOR="1")
 root = os.path.dirname(HERE)
 
 
 def run(*args):
-    return subprocess.run([sys.executable, os.path.join(root, "curie.py"), *args],
+    return subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), *args],
                           capture_output=True, text=True, env=env, timeout=60)
 
 
-check("curie --help", run("--help").returncode == 0)
+check("curieosity --help", run("--help").returncode == 0)
 out = run("sources").stdout
-check("with no notebook, curie sources still lists notes added the old way",
+check("with no notebook, curieosity sources still lists notes added the old way",
       "osmosis.md" in out and "enzymes.docx" in out)
 out = run("doctor").stdout
-check("curie doctor reports models, notes and prompt size",
+check("curieosity doctor reports models, notes and prompt size",
       "ollama" in out and "sources" in out and "tutor system prompt" in out)
 
 # notebooks: a folder you drop files into, scoped search, quizzes saved in generated/
-nbroot = os.environ["CURIE_NOTEBOOKS"]
+nbroot = os.environ["CURIEOSITY_NOTEBOOKS"]
 out = run("new", "Bio", "revision", "--no-finder")
 bio = os.path.join(nbroot, "Bio revision")
-check("curie new makes the folder and its generated/ folder",
+check("curieosity new makes the folder and its generated/ folder",
       out.returncode == 0 and os.path.isdir(os.path.join(bio, "generated")))
 import shutil  # noqa: E402
 shutil.copytree(os.path.join(notes, "bio"), os.path.join(bio, "bio"))       # "dropped in"
 out = run("sources").stdout
 check("files dropped into the folder are picked up by themselves", "bio/osmosis.md" in out)
 out = run("add", os.path.join(notes, "enzymes.docx")).stdout
-check("curie add copies a file into the notebook",
+check("curieosity add copies a file into the notebook",
       os.path.exists(os.path.join(bio, "enzymes.docx")) and "enzymes.docx" in run("sources").stdout)
 check("a file read in the old library is linked, not read again", "already read" in out)
 out = run("ask", "--debug", "explain", "osmosis")
-check("curie ask answers from the notebook and shows the trace",
+check("curieosity ask answers from the notebook and shows the trace",
       "Osmosis is water" in out.stdout and "tutor" in out.stdout and out.returncode == 0)
 out = run()
-check("curie with no arguments and no terminal prints the help (scripts never hang)",
+check("curieosity with no arguments and no terminal prints the help (scripts never hang)",
       out.returncode == 0 and "usage" in out.stdout.lower())
-from curie_core import menu as _menu  # noqa: E402
+from curieosity_core import menu as _menu  # noqa: E402
 import builtins as _b  # noqa: E402
 _real_input = _b.input
 for typed, keys, want in (("2", "", 1), ("c", "abcd", 2), ("", "", None), ("9", "", None)):
@@ -612,19 +612,19 @@ for typed, keys, want in (("2", "", 1), ("c", "abcd", 2), ("", "", None), ("9", 
     check(f"menu without a terminal: typing {typed!r} picks {want}", got == want)
 _b.input = _real_input
 out = run("trace")
-check("curie trace shows the last turn: route, passages, tutor, calls",
+check("curieosity trace shows the last turn: route, passages, tutor, calls",
       out.returncode == 0 and "pipeline" in out.stdout and "query" in out.stdout
       and "model calls" in out.stdout and "tutor" in out.stdout)
 out = run("trace", "--call", "1")
-check("curie trace --call shows the exact prompt and output",
+check("curieosity trace --call shows the exact prompt and output",
       out.returncode == 0 and "── system ──" in out.stdout and "OUTPUT" in out.stdout)
-check("curie trace list", "calls" in run("trace", "list").stdout)
+check("curieosity trace list", "calls" in run("trace", "list").stdout)
 out = run("replay", "2")
-check("curie replay re-sends a recorded call", out.returncode == 0 and "after #1" in out.stdout)
-out = subprocess.run([sys.executable, os.path.join(root, "curie.py"), "ask", "explain", "osmosis"],
+check("curieosity replay re-sends a recorded call", out.returncode == 0 and "after #1" in out.stdout)
+out = subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), "ask", "explain", "osmosis"],
                      capture_output=True, text=True, timeout=60,
-                     env=dict(env, CURIE_SKIP="review", CURIE_LARGE="large"))
-check("CURIE_SKIP=review turns the reviewer off for a run",
+                     env=dict(env, CURIEOSITY_SKIP="review", CURIEOSITY_LARGE="large"))
+check("CURIEOSITY_SKIP=review turns the reviewer off for a run",
       out.returncode == 0 and "review" not in run("trace").stdout.split("model calls")[1])
 evf = os.path.join(TMP, "evals.txt")
 run("eval", evf)
@@ -632,7 +632,7 @@ with open(evf, "w") as f:
     f.write("Q: explain osmosis\nexpect: water, membrane\nsource: osmosis\n\n"
             "Q: what is osmosis\nexpect: photosynthesis\n")
 out = run("eval", evf)
-check("curie eval scores each question by stage and writes a report",
+check("curieosity eval scores each question by stage and writes a report",
       out.returncode == 0 and "1/2 answers passed" in out.stdout and "report:" in out.stdout)
 out = run("search", "gravity in a vacuum").stdout
 check("search only sees the open notebook (physics.txt isn't in it)", "physics.txt" not in out)
@@ -645,10 +645,10 @@ shutil.copy(os.path.join(notes, "physics.txt"), os.path.join(nbroot, "Physics"))
 out = run("search", "gravity in a vacuum").stdout
 check("a second notebook has its own notes", "physics.txt" in out and "osmosis" not in out)
 out = run("notebooks").stdout
-check("curie notebooks lists both, marking the open one", "› Physics" in out and "Bio revision" in out)
-check("curie open switches by name prefix", "Bio revision" in run("open", "bio").stdout
+check("curieosity notebooks lists both, marking the open one", "› Physics" in out and "Bio revision" in out)
+check("curieosity open switches by name prefix", "Bio revision" in run("open", "bio").stdout
       and "osmosis" in run("search", "osmosis").stdout)
-out = subprocess.run([sys.executable, os.path.join(root, "curie.py"), "quiz", "osmosis", "-n", "2"],
+out = subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), "quiz", "osmosis", "-n", "2"],
                      input="A\nB\n", capture_output=True, text=True, env=env, timeout=60)
 made = os.listdir(os.path.join(bio, "generated"))
 check("a quiz is saved as Markdown in generated/", out.returncode == 0 and len(made) == 1
@@ -657,12 +657,12 @@ check("generated/ is never read back in as notes", "Quiz" not in run("sources").
 
 # ── what came over from the web app: plans, the diagnostic, flashcards, re-teaching ──
 def feed(*args, stdin=""):
-    return subprocess.run([sys.executable, os.path.join(root, "curie.py"), *args], input=stdin,
+    return subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), *args], input=stdin,
                           capture_output=True, text=True, env=env, timeout=90)
 
 
 out = run("plan").stdout
-check("curie plan builds a plan from the notebook's topics",
+check("curieosity plan builds a plan from the notebook's topics",
       "Study plan" in out and "Osmosis and water potential" in out and "Enzymes and catalysis" in out)
 check("the plan is weighted by the quizzes already taken in this notebook", "% known" in out)
 check("the plan gets its notes and an opening line", "potato-cylinder" in out and "starting with osmosis" in out)
@@ -671,19 +671,19 @@ calls_before = CALLS.count("syllabus")
 run("plan")
 check("the notebook's topics are read once and cached", CALLS.count("syllabus") == calls_before)
 out = run("plan", "today").stdout
-check("curie plan today lists what to do and how", "1." in out and "curie " in out)
+check("curieosity plan today lists what to do and how", "1." in out and "curieosity " in out)
 out = run("plan", "done", "1").stdout
-check("curie plan done ticks a block off", "✓" in out
+check("curieosity plan done ticks a block off", "✓" in out
       and "[x]" in open(os.path.join(bio, "generated", "Study plan.md")).read())
 out = run("plan", "drop", "active transport").stdout
-check("curie plan drop removes a topic and it stays removed",
+check("curieosity plan drop removes a topic and it stays removed",
       "Dropped" in out and "Active transport" not in run("plan").stdout.split("Strategy")[-1])
 run("open", "Physics")
 out = feed("plan", "new", "--exam", "2099-01-01").stdout
-check("an exam plan with no evidence asks for the diagnostic", "curie diagnostic" in out)
+check("an exam plan with no evidence asks for the diagnostic", "curieosity diagnostic" in out)
 run("open", "Bio")
 out = feed("diagnostic", stdin="B\nB\nB\n").stdout
-check("curie diagnostic asks one question per topic, labelled", out.count("[Osmosis and water potential]") == 1
+check("curieosity diagnostic asks one question per topic, labelled", out.count("[Osmosis and water potential]") == 1
       and "[Enzymes and catalysis]" in out)
 check("and rebuilds the plan from the result", "rebuilding your study plan" in out and "Study plan" in out)
 check("a wrong answer is diagnosed into a real belief, not 'Picked X'",
@@ -694,22 +694,22 @@ check("the same belief from three questions is one gap, counted three times",
       out.count("Thinks water moves from low to high") == 1)
 out = feed("flashcards", "osmosis", "-n", "3", stdin="\ny\n\nn\n\ny\n\ny\n").stdout
 made = os.listdir(os.path.join(bio, "generated"))
-check("curie flashcards reviews the cards and counts what you knew", "knew 2/3" in out)
+check("curieosity flashcards reviews the cards and counts what you knew", "knew 2/3" in out)
 check("and saves them as Markdown and an Anki .tsv",
       any(f.startswith("Flashcards") and f.endswith(".md") for f in made)
       and any(f.startswith("Flashcards") and f.endswith(".tsv") for f in made))
 out = feed("fix", stdin="A\nB\nC\nD\n").stdout
-check("curie fix re-teaches the strongest gap and checks it", "Gap #" in out and "Check:" in out
+check("curieosity fix re-teaches the strongest gap and checks it", "Gap #" in out and "Check:" in out
       and "ball rolling downhill" in out)
 check("a wrong check switches style; a right one credits the gap",
       ("trying" in out) or ("✓ right" in out))
 out = run("review").stdout
-check("curie review groups today's mistakes and saves the fixes", "Direction of osmosis" in out
+check("curieosity review groups today's mistakes and saves the fixes", "Direction of osmosis" in out
       and "fix:" in out and any(f.startswith("Review ") for f in os.listdir(os.path.join(bio, "generated"))))
 out = run("next").stdout
-check("curie next suggests something to do", "1." in out and "curie " in out)
+check("curieosity next suggests something to do", "1." in out and "curieosity " in out)
 out = feed("chat", stdin="/plan today\n/next\n/exit\n").stdout
-check("plan and next work as slash commands in chat", "curie " in out and "1." in out)
+check("plan and next work as slash commands in chat", "curieosity " in out and "1." in out)
 
 # a file that failed is retried once the reader has been improved
 open(os.path.join(bio, "broken.pdf"), "wb").write(b"%PDF-1.4 not really a pdf")
@@ -722,12 +722,12 @@ check("an unreadable PDF is reported once, then left quiet",
 check("after a reader upgrade, files that failed are tried again", "✗" in after_upgrade
       and "broken.pdf" in after_upgrade)
 os.remove(os.path.join(bio, "broken.pdf"))
-from curie_core import ingest as _ing  # noqa: E402
+from curieosity_core import ingest as _ing  # noqa: E402
 check("PDFs are read by pdfminer first (word spacing), pypdf second",
       "pdfminer" in _ing._read_pdf.__code__.co_names or "_pdf_pdfminer" in _ing._read_pdf.__code__.co_names)
 
 # gap dedup and re-opening, directly
-from curie_core import gaps as gapmod  # noqa: E402
+from curieosity_core import gaps as gapmod  # noqa: E402
 g1 = gapmod.record(c, "Thinks the cell wall stops water entering the cell", origin="chat")
 g2 = gapmod.record(c, "Thinks the cell wall stops water entering", origin="chat")
 check("a reworded gap is counted, not filed twice", g1["new"] and not g2["new"] and g2["id"] == g1["id"])
@@ -741,12 +741,12 @@ c.store.credit_misconception(g1["id"])
 row = c.store.misconception(g1["id"])
 check("getting it right doubles its half-life", row["half_life_days"] == 2
       and Store.strength(row, now=row["last_right_at"] + 2 * 86400) == 0.5)
-check("curie gaps", run("gaps", "--all").returncode == 0)
-check("curie web without setup explains itself", "isn't set up" in run("web", "osmosis").stdout)
+check("curieosity gaps", run("gaps", "--all").returncode == 0)
+check("curieosity web without setup explains itself", "isn't set up" in run("web", "osmosis").stdout)
 
 # ── the audit: B1–B5 ────────────────────────────────────────────────────────
 print("audit fixes")
-from curie_core import tutor as _tutor  # noqa: E402
+from curieosity_core import tutor as _tutor  # noqa: E402
 import prompts  # noqa: E402
 CALLS.clear()
 r = c.ask("what is newton's second law")
@@ -779,7 +779,7 @@ _real_in = _bi.input
 def _eof(*_a):
     raise EOFError
 _bi.input = _eof
-from curie_core import cli as _cli  # noqa: E402
+from curieosity_core import cli as _cli  # noqa: E402
 check("B4: Ctrl+D at a quiz answer stops the quiz (no answer, no gap)", _cli._pick("ABCD") is None)
 check("B4: Ctrl+D at 'want a quiz? [y]' is a no", _cli._ask_input("y/n", "y", eof="n") == "n")
 check("B4: Ctrl+D in a menu goes back", _menu.pick(["a", "b"], keys="ab") is None)
@@ -792,8 +792,8 @@ check("B5: citations keep the pages, and only pages a passage really came from",
 
 # ── the audit: B6–B11 ───────────────────────────────────────────────────────
 print("audit fixes 2")
-from curie_core import notebooks as _nbm, notes_check as _nc, quiz as _qz  # noqa: E402
-from curie_core.store import Store as _St  # noqa: E402
+from curieosity_core import notebooks as _nbm, notes_check as _nc, quiz as _qz  # noqa: E402
+from curieosity_core.store import Store as _St  # noqa: E402
 g1 = c.record_gap("A moving object needs a force to keep moving", "No force is needed to keep moving.",
                   topic="forces")
 CALLS.clear()
@@ -835,7 +835,7 @@ qid = c.store.add_quiz("your gaps", gq["items"])
 _qz.mark(c, qid, gq["items"][0], wrong)
 check("quiz: getting a gap's question wrong counts THAT gap again",
       c.store.misconception(gid)["seen"] == seen0 + 1)
-gone_dir = os.path.join(os.environ["CURIE_NOTEBOOKS"], "Temp notes")
+gone_dir = os.path.join(os.environ["CURIEOSITY_NOTEBOOKS"], "Temp notes")
 os.makedirs(gone_dir, exist_ok=True)
 with open(os.path.join(gone_dir, "secret.md"), "w") as f:
     f.write("# Secret\nThe launch code for the school hackathon is lemon-tree-42, keep it private.\n")
@@ -845,7 +845,7 @@ had = c.store._all("SELECT COUNT(*) AS n FROM chunks WHERE text LIKE '%lemon-tre
 import shutil as _sh  # noqa: E402
 _sh.rmtree(gone_dir)
 gone = _nbm.prune(c.store)
-check("deleting a notebook's folder deletes its passages from curie.db too",
+check("deleting a notebook's folder deletes its passages from curieosity.db too",
       had and gone and gone[0][0] == "Temp notes"
       and c.store._all("SELECT COUNT(*) AS n FROM chunks WHERE text LIKE '%lemon-tree-42%'")[0]["n"] == 0
       and not c.store._all("SELECT 1 FROM notebooks WHERE name = 'Temp notes'"))
@@ -854,7 +854,7 @@ with open(c.store.path, "rb") as f:
 
 # ── pictures: scans, photos, diagrams ───────────────────────────────────────
 print("pictures")
-pic_dir = os.path.join(os.environ["CURIE_NOTEBOOKS"], "Physics pics")
+pic_dir = os.path.join(os.environ["CURIEOSITY_NOTEBOOKS"], "Physics pics")
 os.makedirs(pic_dir, exist_ok=True)
 import shutil as _sh2  # noqa: E402
 _made = False
@@ -915,7 +915,7 @@ if _made:
     msgs = [m for t in c.llm.trace if t.get("agent") == "vision" for m in t["messages"]]
     check("trace files don't carry megabytes of picture", all("base64" not in json.dumps(m) for m in msgs))
     # A rate limit on the way in: the text goes in now, the pictures later.
-    from curie_core import figures as _fg  # noqa: E402
+    from curieosity_core import figures as _fg  # noqa: E402
     _sh2.copy(os.path.join(TMP, "graph.png"), os.path.join(pic_dir, "graph2.png"))
     _Im.open(os.path.join(TMP, "graph.png")).rotate(90, expand=True).save(os.path.join(pic_dir, "graph2.png"))
     for p_ in c.llm.chain:
@@ -942,7 +942,7 @@ if _made:
 
 # ── the look: colours, the pen, the openings ───────────────────────────────
 print("look")
-from curie_core import look, opening, pen  # noqa: E402
+from curieosity_core import look, opening, pen  # noqa: E402
 check("piped output has no colour codes at all", look.fg("blue", "x") == "x" and look.depth() == 0)
 check("the 256-colour fallback rounds sensibly", look.to256(0x1a, 0x33, 0xc4) in range(16, 256)
       and look.to256(255, 255, 255) in (231, 255))
@@ -970,7 +970,7 @@ try:
     import critic  # noqa: E402  (web-app module; not in the CLI repo)
 except ImportError:
     critic = None
-from curie_core import review  # noqa: E402
+from curieosity_core import review  # noqa: E402
 if critic is not None:
     check("critic uses the shared parse_review", critic.parse_review is review.parse_review)
 
@@ -978,4 +978,4 @@ print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))
     sys.exit(1)
-print("all passed (curie_core)")
+print("all passed (curieosity_core)")

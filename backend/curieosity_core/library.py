@@ -2,7 +2,7 @@
 
 Each one is read (ingest), cut into passages, embedded when an embedding model
 is set up, and stored (store). The same file added twice is recognised by its
-SHA-256 and skipped, so re-running `curie add ~/notes` only adds what is new.
+SHA-256 and skipped, so re-running `curieosity add ~/notes` only adds what is new.
 """
 from __future__ import annotations
 
@@ -14,13 +14,13 @@ from . import ingest
 EMBED_BATCH = 32
 
 
-def _embed(curie, chunks, progress=None):
-    model = curie.llm.embed_model()
+def _embed(curieosity, chunks, progress=None):
+    model = curieosity.llm.embed_model()
     if not model:
         return None, ""
     vecs = []
     for i in range(0, len(chunks), EMBED_BATCH):
-        got = curie.llm.embed([t for _, t in chunks[i:i + EMBED_BATCH]])
+        got = curieosity.llm.embed([t for _, t in chunks[i:i + EMBED_BATCH]])
         if not got:
             return None, ""             # keyword search only, for this source
         vecs += got
@@ -32,14 +32,14 @@ def _embed(curie, chunks, progress=None):
     return vecs, model
 
 
-def source_for_file(curie, path: str, origin: str = "", sha: str = "", progress=None) -> dict:
+def source_for_file(curieosity, path: str, origin: str = "", sha: str = "", progress=None) -> dict:
     """The source for this file's contents, reading and embedding it only if no
     source has these exact bytes yet. -> {status: new|existing|failed, sid, chunks, embedded, error}"""
     try:
         sha = sha or ingest.sha_of(path)
     except OSError as e:
         return {"status": "failed", "error": str(e)}
-    have = curie.store.source_by_sha(sha)
+    have = curieosity.store.source_by_sha(sha)
     if have:
         return {"status": "existing", "sid": have["id"]}
     from . import figures
@@ -49,7 +49,7 @@ def source_for_file(curie, path: str, origin: str = "", sha: str = "", progress=
         def tell(n, total, what):
             if progress:
                 progress(n, total, what)
-        out, seen["stats"] = figures.read(curie, p, pages, sha, tell if progress else None)
+        out, seen["stats"] = figures.read(curieosity, p, pages, sha, tell if progress else None)
         return out
     try:
         chunks = ingest.read_file(path, see=see)
@@ -67,25 +67,25 @@ def source_for_file(curie, path: str, origin: str = "", sha: str = "", progress=
             progress(0, len(chunks))
         except Exception:      # noqa: BLE001
             pass
-    vecs, model = _embed(curie, chunks, progress)
-    sid = curie.store.add_source(os.path.basename(path), origin or os.path.abspath(path), sha, "",
+    vecs, model = _embed(curieosity, chunks, progress)
+    sid = curieosity.store.add_source(os.path.basename(path), origin or os.path.abspath(path), sha, "",
                                  chunks, vecs, model)
     st = seen.get("stats") or {}
     if st.get("failed") and not st.get("no_model"):
-        figures.mark_pending(curie, sha, path, st["failed"])       # read them later
+        figures.mark_pending(curieosity, sha, path, st["failed"])       # read them later
     return {"status": "new", "sid": sid, "chunks": len(chunks), "embedded": bool(vecs),
             "pictures": st.get("found", 0), "pictures_read": st.get("read", 0),
             "pictures_failed": len(st.get("failed") or []), "no_vision": st.get("no_model", False)}
 
 
-def add_file(curie, path: str, subject: str = "") -> dict:
+def add_file(curieosity, path: str, subject: str = "") -> dict:
     """-> {status: added|skipped|failed, name, chunks, embedded, error}"""
     name = os.path.basename(path)
     try:
         sha = ingest.sha_of(path)
     except OSError as e:
         return {"status": "failed", "name": name, "error": str(e)}
-    if curie.store.source_by_sha(sha):
+    if curieosity.store.source_by_sha(sha):
         return {"status": "skipped", "name": name, "error": "already added"}
     try:
         chunks = ingest.read_file(path)
@@ -93,18 +93,18 @@ def add_file(curie, path: str, subject: str = "") -> dict:
         return {"status": "failed", "name": name, "error": str(e)}
     except Exception as e:  # noqa: BLE001 — a corrupt file must not stop a folder
         return {"status": "failed", "name": name, "error": f"couldn't read it ({type(e).__name__})"}
-    vecs, model = _embed(curie, chunks)
-    curie.store.add_source(name, os.path.abspath(path), sha, subject, chunks, vecs, model)
+    vecs, model = _embed(curieosity, chunks)
+    curieosity.store.add_source(name, os.path.abspath(path), sha, subject, chunks, vecs, model)
     return {"status": "added", "name": name, "chunks": len(chunks), "embedded": bool(vecs)}
 
 
-def add_text(curie, name: str, text: str, origin: str = "pasted", subject: str = "") -> dict:
+def add_text(curieosity, name: str, text: str, origin: str = "pasted", subject: str = "") -> dict:
     sha = hashlib.sha256((origin + "\n" + text).encode("utf-8", "replace")).hexdigest()
-    if curie.store.source_by_sha(sha):
+    if curieosity.store.source_by_sha(sha):
         return {"status": "skipped", "name": name, "error": "already added"}
     chunks = ingest.chunk([("", ingest.html_to_text(text) if "<" in text[:200] else text)])
     if not chunks:
         return {"status": "failed", "name": name, "error": "no readable text"}
-    vecs, model = _embed(curie, chunks)
-    curie.store.add_source(name, origin, sha, subject, chunks, vecs, model)
+    vecs, model = _embed(curieosity, chunks)
+    curieosity.store.add_source(name, origin, sha, subject, chunks, vecs, model)
     return {"status": "added", "name": name, "chunks": len(chunks), "embedded": bool(vecs)}

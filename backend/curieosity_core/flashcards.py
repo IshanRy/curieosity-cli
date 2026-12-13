@@ -21,10 +21,10 @@ import prompts
 from . import config, retrieve
 
 
-def generate(curie, topic: str = "", n: int = 10) -> dict:
+def generate(curieosity, topic: str = "", n: int = 10) -> dict:
     """-> {cards: [{front, back}], topic}. Raises ValueError when the notes hold nothing on it."""
     query = topic or "key ideas"
-    passages = retrieve.search(curie.store, curie.llm, query, k=8)
+    passages = retrieve.search(curieosity.store, curieosity.llm, query, k=8)
     if not passages:
         raise ValueError("Nothing in this notebook matches that. Drop some notes into its folder.")
     if topic and not any("keywords" in p["why"] for p in passages):
@@ -35,7 +35,7 @@ def generate(curie, topic: str = "", n: int = 10) -> dict:
         want = n - len(cards)
         if want <= 0:
             break
-        obj = curie.llm.json("flashcards", "large", [
+        obj = curieosity.llm.json("flashcards", "large", [
             {"role": "system", "content": prompts.get("_FLASHCARD_GEN_SYSTEM_PROMPT")},
             {"role": "user", "content":
                 f"Write {want} flashcards" + (f" on: {topic}" if topic else " on the key ideas")

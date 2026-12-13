@@ -212,11 +212,11 @@ _ASK = {
 }
 
 
-def describe(curie, png: bytes, kind: str, hint: str = "") -> str:
+def describe(curieosity, png: bytes, kind: str, hint: str = "") -> str:
     """What a vision model reads in one picture. Raises on failure (so it can be retried)."""
     url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
     ask = _ASK.get(kind, _ASK["figure"]) + (f" Context from the same page: {hint[:300]}" if hint else "")
-    return curie.llm.see(url, prompts.get("_VISION_SYSTEM"), ask,
+    return curieosity.llm.see(url, prompts.get("_VISION_SYSTEM"), ask,
                          max_tokens=2400 if kind == "scan" else 900).strip()
 
 
@@ -226,17 +226,17 @@ def _key(png, kind):
     return f"figure:{kind}:{hashlib.sha256(png).hexdigest()}"
 
 
-def read(curie, path: str, pages: list, src_sha: str, progress=None) -> tuple:
+def read(curieosity, path: str, pages: list, src_sha: str, progress=None) -> tuple:
     """Add what the pictures say to `pages`. -> (pages, stats)
     stats = {found, read, ocr, failed: [(page, kind)], no_model: bool}"""
     stats = {"found": 0, "read": 0, "ocr": 0, "failed": [], "no_model": False}
-    if not curie.cfg.get("read_images", True):
+    if not curieosity.cfg.get("read_images", True):
         return pages, stats
     visuals = extract(path, pages)
     stats["found"] = len(visuals)
     if not visuals:
         return pages, stats
-    can_see = curie.llm.can_see()
+    can_see = curieosity.llm.can_see()
     stats["no_model"] = not can_see
     out = [list(p) for p in pages]
     by_label = {p[0]: p for p in out}
@@ -249,7 +249,7 @@ def read(curie, path: str, pages: list, src_sha: str, progress=None) -> tuple:
                 pass
         key = _key(v["png"], v["kind"])
         keys.append(key)
-        text = curie.store.cache_get(key)
+        text = curieosity.store.cache_get(key)
         if text is None and v["kind"] in ("scan", "photo"):
             t = ocr(v["png"])
             if len(t) >= OCR_ENOUGH:
@@ -257,13 +257,13 @@ def read(curie, path: str, pages: list, src_sha: str, progress=None) -> tuple:
                 stats["ocr"] += 1
         if text is None and can_see:
             try:
-                text = describe(curie, v["png"], v["kind"], by_label.get(v["page"], ["", ""])[1][:300])
+                text = describe(curieosity, v["png"], v["kind"], by_label.get(v["page"], ["", ""])[1][:300])
             except Exception:  # noqa: BLE001 — rate limit, a provider down: try again later
                 text = None
         if text is None:
             stats["failed"].append((v["page"], v["kind"]))
             continue
-        curie.store.cache_put(key, text, ttl=0)
+        curieosity.store.cache_put(key, text, ttl=0)
         stats["read"] += 1
         if not text.strip():
             continue
@@ -276,19 +276,19 @@ def read(curie, path: str, pages: list, src_sha: str, progress=None) -> tuple:
         else:
             out.append([(v["page"] + " figure").strip(), "Figure: " + text])
     if keys:
-        curie.store.cache_put(f"figsrc:{src_sha}", keys, ttl=0)
+        curieosity.store.cache_put(f"figsrc:{src_sha}", keys, ttl=0)
     return [tuple(p) for p in out], stats
 
 
-def mark_pending(curie, src_sha, path, failed):
-    curie.store.cache_put(f"figpending:{src_sha}", {"path": path, "n": len(failed), "after": time.time() + RETRY_AFTER},
+def mark_pending(curieosity, src_sha, path, failed):
+    curieosity.store.cache_put(f"figpending:{src_sha}", {"path": path, "n": len(failed), "after": time.time() + RETRY_AFTER},
                           ttl=0)
 
 
-def retry_pending(curie, on_event=None) -> int:
+def retry_pending(curieosity, on_event=None) -> int:
     """Read figures that failed earlier (rate limit, no model then). -> how many were added."""
     from . import ingest, library
-    rows = curie.store._all("SELECT key, value FROM cache WHERE key LIKE 'figpending:%'")
+    rows = curieosity.store._all("SELECT key, value FROM cache WHERE key LIKE 'figpending:%'")
     added = 0
     import json as _json
     for r in rows:
@@ -297,25 +297,25 @@ def retry_pending(curie, on_event=None) -> int:
         except ValueError:
             continue
         sha = r["key"].split(":", 1)[1]
-        src = curie.store.source_by_sha(sha)
+        src = curieosity.store.source_by_sha(sha)
         if not src or not os.path.exists(info.get("path", "")):
-            curie.store._x("DELETE FROM cache WHERE key = ?", (r["key"],))
+            curieosity.store._x("DELETE FROM cache WHERE key = ?", (r["key"],))
             continue
-        if info.get("after", 0) > time.time() or not curie.llm.can_see():
+        if info.get("after", 0) > time.time() or not curieosity.llm.can_see():
             continue
         text_pages = ingest.read_pages(info["path"])
-        pages, st = read(curie, info["path"], text_pages, sha)
+        pages, st = read(curieosity, info["path"], text_pages, sha)
         new = [(p, t) for p, t in pages if p.endswith("figure") or (p, t) not in text_pages]
-        have = {row["text"] for row in curie.store._all("SELECT text FROM chunks WHERE source_id = ?", (src["id"],))}
+        have = {row["text"] for row in curieosity.store._all("SELECT text FROM chunks WHERE source_id = ?", (src["id"],))}
         chunks = [c for c in ingest.chunk(new) if c[1] not in have]
         if chunks:
-            vecs, model = library._embed(curie, chunks)
-            curie.store.add_chunks(src["id"], chunks, vecs, model)
+            vecs, model = library._embed(curieosity, chunks)
+            curieosity.store.add_chunks(src["id"], chunks, vecs, model)
             added += len(chunks)
             if on_event:
                 on_event({"kind": "figures", "name": src["name"], "chunks": len(chunks)})
         if st["failed"]:
-            mark_pending(curie, sha, info["path"], st["failed"])
+            mark_pending(curieosity, sha, info["path"], st["failed"])
         else:
-            curie.store._x("DELETE FROM cache WHERE key = ?", (r["key"],))
+            curieosity.store._x("DELETE FROM cache WHERE key = ?", (r["key"],))
     return added

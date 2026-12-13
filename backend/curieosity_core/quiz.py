@@ -28,12 +28,12 @@ DIFFICULTY = ("easy", "medium", "hard")
 PAST = 30            # questions already asked in this notebook, shown so they aren't asked again
 
 
-def _asked_before(curie, topic="") -> list:
+def _asked_before(curieosity, topic="") -> list:
     """Questions from earlier quizzes in this notebook, newest first (on this topic, if one)."""
     import json as _json
     out = []
-    nid = curie.store.notebook_id
-    for q, _at in reversed(curie.store.quizzes_for(nid)):
+    nid = curieosity.store.notebook_id
+    for q, _at in reversed(curieosity.store.quizzes_for(nid)):
         try:
             items = _json.loads(q["items"] or "[]")
         except (TypeError, ValueError):
@@ -57,37 +57,37 @@ def _varied(passages, keep=3, k=8):
     return picked
 
 
-def generate(curie, topic: str, n: int = 5, difficulty: str = "medium", from_gaps: bool = False) -> dict:
+def generate(curieosity, topic: str, n: int = 5, difficulty: str = "medium", from_gaps: bool = False) -> dict:
     """-> {items, passages, topic}. Raises ValueError when the notes hold nothing on it.
-    from_gaps: a quiz on the student's open gaps, one question per gap (curie quiz --gaps)."""
+    from_gaps: a quiz on the student's open gaps, one question per gap (curieosity quiz --gaps)."""
     if from_gaps:
-        return _from_gaps(curie, n, difficulty)
+        return _from_gaps(curieosity, n, difficulty)
     query = topic or "key ideas"
     if topic:
-        passages = _varied(retrieve.search(curie.store, curie.llm, query, k=16))
+        passages = _varied(retrieve.search(curieosity.store, curieosity.llm, query, k=16))
     else:                      # the whole notebook: a different spread of it each time
         from .notes_check import _all_passages
-        everything = _all_passages(curie.store)
+        everything = _all_passages(curieosity.store)
         passages = [dict(p, why="random draw", score=0.0)
                     for p in random.sample(everything, min(8, len(everything)))]
     if not passages:
-        raise ValueError("Nothing in your notes matches that topic. Add some with `curie add`.")
+        raise ValueError("Nothing in your notes matches that topic. Add some with `curieosity add`.")
     # Meaning-search always returns its nearest passages, however far away they
     # are, so on its own it would quiz you on whatever is closest to a topic your
     # notes never mention. A named topic must appear in the notes by name at
     # least once. (Strict: a topic your notes only cover under another word is
     # refused — name it as they do.)
     if topic and not any("keywords" in str(p.get("why")) for p in passages):
-        raise ValueError(f"Your notes don't mention {topic!r}. Add notes on it with `curie add`, "
+        raise ValueError(f"Your notes don't mention {topic!r}. Add notes on it with `curieosity add`, "
                          "or use the word your notes use for it.")
     material = retrieve.as_material(passages)
     focus = ""
-    gaps = [g for g in curie.store.open_misconceptions(limit=20)
+    gaps = [g for g in curieosity.store.open_misconceptions(limit=20)
             if _same_gap(g["description"] + " " + g["topic"], topic)] if topic else []
     if gaps:
         focus = ("\n\nAIM SOME QUESTIONS AT THESE GAPS the student has shown (without naming them):\n"
                  + "\n".join(f"- {g['description']}" for g in gaps[:4]))
-    before = _asked_before(curie, topic)
+    before = _asked_before(curieosity, topic)
     if before:
         focus += ("\n\nALREADY ASKED in earlier quizzes. Write DIFFERENT questions: a different idea, "
                   "situation, numbers or angle, not these reworded:\n" + "\n".join(f"- {q}" for q in before))
@@ -96,7 +96,7 @@ def generate(curie, topic: str, n: int = 5, difficulty: str = "medium", from_gap
         want = n - len(items)
         if want <= 0:
             break
-        raw = curie.llm.json("quiz", "large", [
+        raw = curieosity.llm.json("quiz", "large", [
             {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT")},
             {"role": "user", "content":
                 f"Write {want} multiple-choice questions at {difficulty} difficulty on: {query}."
@@ -116,25 +116,25 @@ def generate(curie, topic: str, n: int = 5, difficulty: str = "medium", from_gap
     return {"items": items[:n], "passages": passages, "topic": query}
 
 
-def _from_gaps(curie, n, difficulty) -> dict:
+def _from_gaps(curieosity, n, difficulty) -> dict:
     """One question per open gap, strongest first. The CORRECTION on record is the right
     answer, even where a passage disagrees (a gap can come from a mistake in the notes)."""
     from .store import Store
-    nid = curie.store.notebook_id
-    gaps = sorted(curie.store.open_misconceptions(limit=200),
+    nid = curieosity.store.notebook_id
+    gaps = sorted(curieosity.store.open_misconceptions(limit=200),
                   key=lambda g: (g["notebook_id"] != nid, -Store.strength(g), -g["seen"]))[:n]
     if not gaps:
         raise ValueError("You have no open gaps yet. They're added when you get something wrong; "
                          "try a normal quiz first.")
     passages, seen = [], set()
     for g in gaps:
-        for p in retrieve.search(curie.store, curie.llm, f"{g['correction'] or ''} {g['description']}", k=2):
+        for p in retrieve.search(curieosity.store, curieosity.llm, f"{g['correction'] or ''} {g['description']}", k=2):
             if p["id"] not in seen:
                 seen.add(p["id"])
                 passages.append(p)
     listing = "\n".join(f"G{i + 1}. wrong idea: {g['description']}\n    right idea: "
                          f"{g['correction'] or '(work it out from standard knowledge)'}" for i, g in enumerate(gaps))
-    raw = curie.llm.json("quiz", "large", [
+    raw = curieosity.llm.json("quiz", "large", [
         {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT")},
         {"role": "user", "content":
             f"Write {len(gaps)} multiple-choice questions at {difficulty} difficulty, ONE PER GAP below, in "
@@ -158,31 +158,31 @@ def _from_gaps(curie, n, difficulty) -> dict:
     return {"items": items, "passages": passages, "topic": "your gaps"}
 
 
-def mark(curie, quiz_id: int, item: dict, chosen_index: int) -> dict:
+def mark(curieosity, quiz_id: int, item: dict, chosen_index: int) -> dict:
     """Mark one answer and update the gaps. -> {correct, answer, explanation, gap, why, closed}"""
     from . import gaps
     chosen = item["options"][chosen_index]
     correct = chosen_index == item["correct_index"]
-    curie.store.add_attempt(quiz_id, item["id"], chosen, correct)
+    curieosity.store.add_attempt(quiz_id, item["id"], chosen, correct)
     out = {"correct": correct, "answer": item["answer"], "explanation": item.get("explanation", ""),
            "gap": None, "why": "", "closed": []}
     about = f"{item.get('topic') or item.get('description', '')} {item['question']}"
     if item.get("gap_id"):                     # a question written for one gap: credit or count THAT gap
-        g = curie.store.misconception(item["gap_id"])
+        g = curieosity.store.misconception(item["gap_id"])
         if correct:
-            out["closed"] = [g["description"]] if g and curie.store.credit_misconception(g["id"]) else []
+            out["closed"] = [g["description"]] if g and curieosity.store.credit_misconception(g["id"]) else []
         elif g:
-            curie.store.bump_misconception(g["id"])
+            curieosity.store.bump_misconception(g["id"])
             out["gap"] = {"id": g["id"], "description": g["description"], "new": False, "reopened": False}
             out["why"] = f"That's the idea on record as a gap: the right one is {g['correction']}" \
                 if g["correction"] else ""
         return out
     if correct:
-        out["closed"] = gaps.credit_matching(curie, about)
+        out["closed"] = gaps.credit_matching(curieosity, about)
     else:
-        d = gaps.diagnose(curie, item, chosen)
+        d = gaps.diagnose(curieosity, item, chosen)
         out["why"] = d["why"]
-        out["gap"] = curie.record_gap(
+        out["gap"] = curieosity.record_gap(
             d["gap"], item.get("explanation") or f"The answer is {item['answer']}.",
             origin="quiz", topic=item.get("topic") or item.get("description", ""), why=d["why"])
     return out
