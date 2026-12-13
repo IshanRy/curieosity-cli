@@ -36,10 +36,11 @@ logging.getLogger("pdfminer").setLevel(logging.CRITICAL)
 
 # Bumped whenever a reader gets better, so files that failed before are tried again
 # (notebooks.sync otherwise skips a failed file until it changes).
-READER_VERSION = 2
+READER_VERSION = 3          # 3: scanned pages, pictures and diagrams (figures.py)
 
 TARGET_CHARS = 1200
-SUPPORTED = (".pdf", ".docx", ".pptx", ".txt", ".md", ".markdown", ".html", ".htm")
+IMAGES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+SUPPORTED = (".pdf", ".docx", ".pptx", ".txt", ".md", ".markdown", ".html", ".htm") + IMAGES
 
 
 class IngestError(Exception):
@@ -83,6 +84,8 @@ def read_pages(path: str) -> list:
     if ext in (".txt", ".md", ".markdown"):
         with open(path, encoding="utf-8", errors="replace") as fh:
             return [("", fh.read())]
+    if ext in IMAGES:
+        return []                       # all picture: figures.read reads it (OCR or a vision model)
     if ext in (".html", ".htm"):
         with open(path, encoding="utf-8", errors="replace") as fh:
             return [("", html_to_text(fh.read()))]
@@ -187,14 +190,18 @@ def _pdf_pypdf(path: str) -> list:
     return pages
 
 
-def read_file(path: str) -> list:
-    """Passages from one file. Raises IngestError with a readable reason."""
+def read_file(path: str, see=None) -> list:
+    """Passages from one file. Raises IngestError with a readable reason.
+    see(path, pages) -> pages: adds what the file's pictures say (figures.read)."""
     pages = read_pages(path)
+    if see:
+        pages = see(path, pages)
     chunks = chunk(pages)
     if not chunks:
-        if path.lower().endswith(".pdf"):
-            raise IngestError("No text in this PDF — it's probably scanned. OCR isn't built into the "
-                              "CLI yet; export it with a text layer, or paste the text into a .txt.")
+        if path.lower().endswith(".pdf") or path.lower().endswith(IMAGES):
+            raise IngestError("No text could be read from this — it's a scan or a picture, and there's no "
+                              "OCR here (Mac only: pip install ocrmac) or vision model (`curie setup` with "
+                              "Gemini or Groq) to read it.")
         raise IngestError("There's no readable text in this file.")
     return chunks
 

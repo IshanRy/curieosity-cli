@@ -136,7 +136,7 @@ def cmd_setup(a):
     cfg = config.load()
     if a.provider:                                   # non-interactive
         p = config.provider(a.provider, base_url=a.base_url, small=a.small, large=a.large,
-                            embed=a.embed, key=a.key)
+                            embed=a.embed, key=a.key, vision=getattr(a, "vision", None))
         cfg["providers"] = ([q for q in cfg["providers"] if q.get("name") != p["name"]] + [p]
                             if a.add else [p])
         cfg["mode"] = "local" if a.provider in config.LOCAL_PRESETS and not a.add else (
@@ -244,6 +244,13 @@ def cmd_doctor(a):
     else:
         line = "keywords only"
     print(bold("Search ") + line + (red(f"  — local embedder: {why}") if why and why != "ok" else ""))
+    from . import figures as _fig
+    vis = [f"{p.get('name')} {p.get('vision')}" for p in LLM(cfg).chain if p.get("vision")]
+    print(bold("Pictures ") + ("OCR: Apple Vision" if _fig.ocr_available() else
+                               dim("OCR: off (Mac only: pip install ocrmac)"))
+          + " · " + ("vision: " + ", ".join(vis) if vis else
+                     yellow("vision: none — diagrams won't be read (`curie setup` with Gemini or Groq)"))
+          + ("" if cfg.get("read_images", True) else dim("  (turned off: read_images false)")))
     print(bold("Web    ") + (config.web_url(cfg) or "off")
           + ("" if not config.web_url(cfg) else "  key=" + ("set" if config.web_key(cfg) else "none")))
     tutor = count(prompts.get("_CONVERSATION_SYSTEM_PROMPT")) + sum(
@@ -263,6 +270,13 @@ def _show_event(e):
         print(green("  + " if k == "added" else "  ~ ") + f"{name}  {e.get('chunks') or 0} passage" + ("" if e.get('chunks') == 1 else "s")
               + ("" if e.get("embedded") else dim("  (keywords only)"))
               + dim(f"  {e.get('secs', 0)}s" + ("  re-read, it changed" if k == "updated" else "")))
+        if e.get("pictures"):
+            bad = e.get("pictures_failed") or 0
+            print(dim(f"    read {e.get('pictures_read', 0)} of {e['pictures']} pictures")
+                  + (yellow(" — no vision model set up (`curie setup` with Gemini or Groq)") if bad and e.get("no_vision")
+                     else yellow(f" — {bad} later (rate limit)") if bad else ""))
+    elif k == "figures":
+        print(green("  + ") + name + dim(f"  {e['chunks']} more passages from its pictures"))
     elif k == "linked":
         print(green("  + ") + name + dim("  (already read in another notebook)"))
     elif k == "removed":
@@ -1520,6 +1534,7 @@ def main(argv=None):
     s.add_argument("--small")
     s.add_argument("--large")
     s.add_argument("--embed")
+    s.add_argument("--vision", help="the model that reads pictures (default: the provider's own)")
     s.add_argument("--key", help="API key (better: set the provider's environment variable)")
     s.add_argument("--add", action="store_true", help="append to the chain instead of replacing it")
     s.add_argument("--web-url")

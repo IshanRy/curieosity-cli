@@ -305,14 +305,26 @@ class AddView:
         if k == "reading":
             self.screen.draw([self._row(" ", name, 0, 1)])
         elif k == "progress":
-            self.screen.draw([self._row(" ", name, e["done"], e["total"])])
+            row = self._row(" ", name, e["done"], e["total"])
+            if e.get("what") == "pictures":
+                row = row.replace(" passages", " pictures")
+            self.screen.draw([row])
         elif k in ("added", "updated"):
             n = int(e.get("chunks") or 0)
             self.files += 1
             self.passages += n
             self.meaning = self.meaning and bool(e.get("embedded"))
+            pics = int(e.get("pictures") or 0)
+            note = ""
+            if pics:
+                got, bad = int(e.get("pictures_read") or 0), int(e.get("pictures_failed") or 0)
+                note = look.fg("dim", f"  · read {got} of {pics} picture{'s' if pics != 1 else ''}")
+                if bad and e.get("no_vision"):
+                    note += look.fg("warn", " (no vision model: `curie setup` with Gemini or Groq)")
+                elif bad:
+                    note += look.fg("warn", " (the rest later: rate limit)")
             self.screen.draw([self._row(look.fg("blue", "+" if k == "added" else "~"), name, n, n, True)
-                              + ("" if e.get("embedded") else look.fg("dim", "  keywords only"))])
+                              + ("" if e.get("embedded") else look.fg("dim", "  keywords only")) + note])
             self.screen.keep()
         elif k == "failed":
             self.screen.erase()
@@ -323,6 +335,10 @@ class AddView:
         elif k == "removed":
             self.screen.erase()
             self.out.write(look.fg("dim", f"- {name}  gone from the folder, removed") + "\n")
+        elif k == "figures":
+            self.screen.erase()
+            self.out.write(look.fg("blue", "+ ") + f"{name}" + look.fg("dim", f"  {e['chunks']} more passages "
+                           "from its pictures (read now the rate limit's passed)") + "\n")
         elif k == "embedded":
             self.out.write(look.fg("dim", f"  embedded {e['chunks']} older passages for search by meaning") + "\n")
         self.out.flush()

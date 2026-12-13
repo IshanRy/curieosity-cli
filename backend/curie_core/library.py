@@ -42,9 +42,23 @@ def source_for_file(curie, path: str, origin: str = "", sha: str = "", progress=
     have = curie.store.source_by_sha(sha)
     if have:
         return {"status": "existing", "sid": have["id"]}
+    from . import figures
+    seen = {}
+
+    def see(p, pages):
+        def tell(n, total, what):
+            if progress:
+                progress(n, total, what)
+        out, seen["stats"] = figures.read(curie, p, pages, sha, tell if progress else None)
+        return out
     try:
-        chunks = ingest.read_file(path)
+        chunks = ingest.read_file(path, see=see)
     except ingest.IngestError as e:
+        st = seen.get("stats") or {}
+        if st.get("failed") and not st.get("no_model"):       # all picture, and the model was busy
+            return {"status": "failed", "retry": True,
+                    "error": "couldn't read its pictures yet (the vision model is rate-limited) — "
+                             "it'll try again next time"}
         return {"status": "failed", "error": str(e)}
     except Exception as e:  # noqa: BLE001 — a corrupt file must not stop a folder
         return {"status": "failed", "error": f"couldn't read it ({type(e).__name__})"}
@@ -56,7 +70,12 @@ def source_for_file(curie, path: str, origin: str = "", sha: str = "", progress=
     vecs, model = _embed(curie, chunks, progress)
     sid = curie.store.add_source(os.path.basename(path), origin or os.path.abspath(path), sha, "",
                                  chunks, vecs, model)
-    return {"status": "new", "sid": sid, "chunks": len(chunks), "embedded": bool(vecs)}
+    st = seen.get("stats") or {}
+    if st.get("failed") and not st.get("no_model"):
+        figures.mark_pending(curie, sha, path, st["failed"])       # read them later
+    return {"status": "new", "sid": sid, "chunks": len(chunks), "embedded": bool(vecs),
+            "pictures": st.get("found", 0), "pictures_read": st.get("read", 0),
+            "pictures_failed": len(st.get("failed") or []), "no_vision": st.get("no_model", False)}
 
 
 def add_file(curie, path: str, subject: str = "") -> dict:

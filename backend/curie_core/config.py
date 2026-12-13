@@ -67,16 +67,17 @@ PRESETS = {
     "groq": {
         "kind": "openai", "base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY",
         "small": "openai/gpt-oss-20b", "large": "openai/gpt-oss-120b", "embed": "",
+        "vision": "qwen/qwen3.6-27b",       # Groq's vision model (check: console.groq.com/docs/vision)
     },
     "gemini": {
         "kind": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "key_env": "GEMINI_API_KEY",
         "small": "gemini-3.5-flash-lite", "large": "gemini-3.6-flash",
-        "embed": "gemini-embedding-001",
+        "embed": "gemini-embedding-001", "vision": "gemini-3.5-flash-lite",
     },
     "openai": {
         "kind": "openai", "base_url": "https://api.openai.com/v1", "key_env": "OPENAI_API_KEY",
-        "small": "gpt-5-mini", "large": "gpt-5", "embed": "text-embedding-3-small",
+        "small": "gpt-5-mini", "large": "gpt-5", "embed": "text-embedding-3-small", "vision": "gpt-5-mini",
     },
     "openrouter": {
         "kind": "openai", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY",

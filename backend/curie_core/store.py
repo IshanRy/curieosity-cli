@@ -159,6 +159,21 @@ class Store:
             self.db.commit()
         return sid
 
+    def add_chunks(self, sid, chunks, embeddings=None, embed_model=""):
+        """More passages for a source that exists (figures read later, after a rate limit)."""
+        with self._lock:
+            start = self.db.execute("SELECT COALESCE(MAX(ord), -1) + 1 FROM chunks WHERE source_id = ?",
+                                    (sid,)).fetchone()[0]
+            for i, (page, text) in enumerate(chunks):
+                vec = embeddings[i] if embeddings and i < len(embeddings) else None
+                self.db.execute("INSERT INTO chunks(source_id, ord, page, text, embedding, embed_model) "
+                                "VALUES (?,?,?,?,?,?)", (sid, start + i, page or "", text,
+                                                         json.dumps(vec) if vec else None,
+                                                         embed_model if vec else ""))
+            self.db.execute("UPDATE sources SET chars = chars + ? WHERE id = ?",
+                            (sum(len(t) for _, t in chunks), sid))
+            self.db.commit()
+
     def sources(self):
         return self._all("SELECT s.*, (SELECT COUNT(*) FROM chunks c WHERE c.source_id = s.id) AS n_chunks, "
                          "(SELECT COUNT(*) FROM chunks c WHERE c.source_id = s.id AND c.embedding IS NOT NULL) "
@@ -253,9 +268,18 @@ class Store:
         sids = [r["source_id"] for r in self._all(
             "SELECT DISTINCT source_id FROM notebook_files WHERE notebook_id = ? AND source_id IS NOT NULL",
             (nid,))]
+        shas = {r["id"]: r["sha"] for r in self._all(
+            "SELECT id, sha FROM sources WHERE id IN (%s)" % ",".join("?" * len(sids)), tuple(sids))} if sids else {}
         before = self._all("SELECT COUNT(*) AS n FROM chunks")[0]["n"]
         self._x("DELETE FROM notebook_files WHERE notebook_id = ?", (nid,))
-        files = sum(1 for sid in sids if self.drop_orphan(sid))
+        files = 0
+        for sid in sids:
+            if self.drop_orphan(sid):
+                files += 1
+                # what its pictures said lives in the cache too, keyed by the file's bytes
+                keys = self.cache_get(f"figsrc:{shas.get(sid)}") or []
+                for k in list(keys) + [f"figsrc:{shas.get(sid)}", f"figpending:{shas.get(sid)}"]:
+                    self._x("DELETE FROM cache WHERE key = ?", (k,))
         passages = before - self._all("SELECT COUNT(*) AS n FROM chunks")[0]["n"]
         chats = self._x("DELETE FROM sessions WHERE notebook_id = ?", (nid,)).rowcount
         quizzes = self._x("DELETE FROM quizzes WHERE notebook_id = ?", (nid,)).rowcount

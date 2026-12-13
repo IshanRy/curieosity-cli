@@ -85,6 +85,25 @@ With no notebook yet, the first command that needs one makes one for you, named 
 
 Delete a notebook's folder and Curie forgets it too: its passages, chats, quizzes and plan are deleted from `~/.curie/curie.db` (and the file is compacted, so the text doesn't linger in it). Your gaps stay, since they're about you. A notebook on a drive that's simply unplugged is left alone.
 
+## Pictures: scans, photos, diagrams
+
+Notes aren't only text, so Curie reads the pictures in them too:
+
+- **Scanned pages and photos of notes** (a PDF page with no text layer, or a .png/.jpg/.webp
+  dropped in the folder): Apple's own text recognition reads them, on your Mac, offline (`ocrmac`).
+  Off a Mac, or if that finds little text, the vision model reads them instead.
+- **Diagrams, graphs and figures** (pictures in PDFs, Word and PowerPoint files, and pages drawn
+  with lots of lines, like circuit diagrams made in the PDF): a vision model from your provider chain
+  describes each one, and the description becomes a passage tagged with its page ("p.3 figure"), so
+  search, the tutor and quizzes can use it.
+
+The vision model is your provider's own: Groq's (`qwen/qwen3.6-27b`) or Gemini's. Change it with
+`curie setup --provider groq --vision <model>`. Logos, headers and anything repeated on several pages
+are skipped, as are pictures too small to be a diagram. Each picture is described once, ever (cached by
+its bytes), and if a rate limit gets in the way the text goes in now and the pictures are read on a
+later run. `curie doctor` shows what's on. Set `"read_images": false` in `~/.curie/config.json` to
+turn it off. The figures go to your provider like everything else you ask; the OCR doesn't leave the Mac.
+
 ## Studying: plans, the diagnostic, flashcards, gaps
 
 These are the web app's study features, working on the open notebook.

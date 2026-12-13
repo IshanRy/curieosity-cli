@@ -75,6 +75,15 @@ ROUTES = {   # message text -> what the fake router says
 def _reply(messages):
     system = messages[0]["content"] if messages and messages[0]["role"] == "system" else ""
     user = messages[-1]["content"]
+    if isinstance(user, list) or messages[-1].get("images"):      # a picture (OpenAI-style or Ollama-style)
+        CALLS.append("vision")
+        ask = (" ".join(p.get("text", "") for p in user if p.get("type") == "text")
+               if isinstance(user, list) else user)
+        if "Transcribe every word" in ask:
+            return "Half-life is the time taken for half of the nuclei in a sample to decay."
+        if "diagram drawn on it" in ask:
+            return "A circuit diagram: a cell, two resistors in series and an ammeter."
+        return "A velocity-time graph: velocity rises steadily, then stays constant."
     if "ROUTER" in system[:200]:
         CALLS.append("router")
         for k, v in ROUTES.items():
@@ -212,6 +221,8 @@ class Fake(BaseHTTPRequestHandler):
             if REJECT_EXTRAS["on"] and ("format" in body or "think" in body):
                 CALLS.append("rejected-extras")
                 return self._send(400, {"error": "unknown field"})
+            if body.get("model") == "busy-vision":
+                return self._send(429, {"error": "rate limited, try again in 90s"})
             CALLS.append(f"num_ctx={body['options']['num_ctx']}")
             text = _reply(body["messages"])
             if body.get("stream"):
@@ -807,6 +818,90 @@ check("deleting a notebook's folder deletes its passages from curie.db too",
       and not c.store._all("SELECT 1 FROM notebooks WHERE name = 'Temp notes'"))
 with open(c.store.path, "rb") as f:
     check("…and the text doesn't linger in the database file", b"lemon-tree-42" not in f.read())
+
+# ── pictures: scans, photos, diagrams ───────────────────────────────────────
+print("pictures")
+pic_dir = os.path.join(os.environ["CURIE_NOTEBOOKS"], "Physics pics")
+os.makedirs(pic_dir, exist_ok=True)
+import shutil as _sh2  # noqa: E402
+_made = False
+try:
+    from PIL import Image as _Im, ImageDraw as _Dr  # noqa: E402
+    from reportlab.pdfgen import canvas as _cv  # noqa: E402
+    from reportlab.lib.pagesizes import A4 as _A4  # noqa: E402
+    _made = True
+except ImportError:
+    print("  (skipped: needs pillow + reportlab to make test files)")
+if _made:
+    import math as _m  # noqa: E402
+    graph = _Im.new("RGB", (500, 320), "white")
+    _Dr.Draw(graph).line([(40, 280), (300, 60), (480, 60)], fill="blue", width=4)
+    graph.save(os.path.join(TMP, "graph.png"))
+    logo = _Im.new("RGB", (260, 100), (30, 60, 200))
+    logo.save(os.path.join(TMP, "logo.png"))
+    scan = _Im.new("RGB", (620, 877), (245, 245, 240))
+    scan.save(os.path.join(TMP, "scan.png"))
+    cv = _cv.Canvas(os.path.join(pic_dir, "motion.pdf"), pagesize=_A4)
+    W_, H_ = _A4
+    for page in range(3):
+        cv.drawImage(os.path.join(TMP, "logo.png"), 40, H_ - 120, width=130, height=50)
+        if page == 0:
+            cv.drawString(60, H_ - 180, "Motion graphs. The gradient of a velocity-time graph is the acceleration, "
+                                        "and the area under it is the distance travelled.")
+            cv.drawImage(os.path.join(TMP, "graph.png"), 80, H_ - 520, width=400, height=256)
+        elif page == 1:
+            cv.drawImage(os.path.join(TMP, "scan.png"), 0, 0, width=W_, height=H_)
+        else:
+            cv.drawString(60, H_ - 160, "Circuit diagram: two resistors in series with a cell, see the drawing below.")
+            for k in range(160):
+                a = k / 160 * 2 * _m.pi
+                cv.line(300, 400, 300 + 150 * _m.cos(a), 400 + 150 * _m.sin(a))
+        cv.showPage()
+    cv.save()
+    _sh2.copy(os.path.join(TMP, "graph.png"), os.path.join(pic_dir, "whiteboard.png"))
+    for p_ in c.llm.chain:
+        p_["vision"] = "fake-vision"
+    pnb = _nbm.find(c.store, "Physics pics")
+    CALLS.clear()
+    evs = _nbm.sync(c, pnb)
+    texts = " ".join(r["text"] for r in c.store._all("SELECT text FROM chunks"))
+    added = {e["name"]: e for e in evs if e["kind"] == "added"}
+    check("a PDF's figure, scanned page and drawn diagram are all read (the repeated logo isn't)",
+          added.get("motion.pdf", {}).get("pictures") == 3 and CALLS.count("vision") >= 3
+          and "velocity-time graph: velocity rises" in texts and "Half-life is the time taken" in texts
+          and "circuit diagram: a cell" in texts.lower())
+    check("a picture file on its own becomes notes", added.get("whiteboard.png", {}).get("chunks", 0) >= 1)
+    fig = c.store._all("SELECT page FROM chunks WHERE text LIKE 'Figure: A velocity-time%'")
+    check("a figure's passage keeps its page", fig and fig[0]["page"] == "p.1 figure")
+    CALLS.clear()
+    os.utime(os.path.join(pic_dir, "motion.pdf"))
+    with open(os.path.join(pic_dir, "motion.pdf"), "ab") as fh:
+        fh.write(b"\n%touched\n")
+    _nbm.sync(c, pnb)
+    check("a picture is never described twice (cached by its bytes)", CALLS.count("vision") == 0)
+    msgs = [m for t in c.llm.trace if t.get("agent") == "vision" for m in t["messages"]]
+    check("trace files don't carry megabytes of picture", all("base64" not in json.dumps(m) for m in msgs))
+    # A rate limit on the way in: the text goes in now, the pictures later.
+    from curie_core import figures as _fg  # noqa: E402
+    _sh2.copy(os.path.join(TMP, "graph.png"), os.path.join(pic_dir, "graph2.png"))
+    _Im.open(os.path.join(TMP, "graph.png")).rotate(90, expand=True).save(os.path.join(pic_dir, "graph2.png"))
+    for p_ in c.llm.chain:
+        p_["vision"] = "busy-vision"
+    evs = _nbm.sync(c, pnb)
+    busy = [e for e in evs if e["name"] == "graph2.png"]
+    check("a picture that hits a rate limit is reported as 'later', not as unreadable",
+          busy and busy[0]["kind"] == "failed" and "try again" in busy[0]["error"])
+    for p_ in c.llm.chain:
+        p_["vision"] = "fake-vision"
+    c.llm._down.clear()
+    c.store._x("UPDATE cache SET value = json_set(value, '$.after', 0) WHERE key LIKE 'figpending:%'")
+    _fg.retry_pending(c)
+    evs = _nbm.sync(c, pnb)
+    check("…and read on a later run once the limit has passed",
+          any(e["name"] == "graph2.png" and e["kind"] in ("added", "updated") for e in evs)
+          and not c.store._all("SELECT 1 FROM cache WHERE key LIKE 'figpending:%'"))
+    for p_ in c.llm.chain:
+        p_["vision"] = ""
 
 # ── the look: colours, the pen, the openings ───────────────────────────────
 print("look")

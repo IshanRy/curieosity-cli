@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "curie-cli"
-version = "0.2.0"
+version = "0.3.0"
 description = "Curie, the study tutor, in your terminal: your notes, your keys, everything on your machine."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,6 +19,9 @@ dependencies = [
     "python-pptx>=1.0,<2",
     "tiktoken>=0.8.0,<1",       # real token counts; the vocabulary ships in the package
     "numpy>=1.26",
+    "pypdfium2>=4.30",          # PDFs: the pictures in them, and rendering scanned pages
+    "pillow>=10",               # pictures: sizing, converting, screenshots and photos as notes
+    "ocrmac>=1.0; sys_platform == 'darwin'",   # scanned pages and photos: Apple's own OCR, on the Mac
 ]
 
 [project.optional-dependencies]

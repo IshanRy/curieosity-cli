@@ -185,10 +185,11 @@ def sync(curie, nb, on_event=None) -> list:
         t0 = time.time()
         emit({"kind": "reading", "name": rel})
         r = library.source_for_file(curie, full, origin="notebook:" + full,
-                                    progress=lambda d, n, rel=rel: emit({"kind": "progress", "name": rel,
-                                                                         "done": d, "total": n}))
+                                    progress=lambda d, n, what="passages", rel=rel: emit(
+                                        {"kind": "progress", "name": rel, "done": d, "total": n, "what": what}))
         if r["status"] == "failed":
-            store.link_file(nb["id"], rel, None, mtime, size)     # remembered, so not retried every time
+            # remembered, so not retried every time; unless it's worth retrying (mtime 0 = "changed")
+            store.link_file(nb["id"], rel, None, 0 if r.get("retry") else mtime, size)
             if old and old["source_id"]:
                 store.drop_orphan(old["source_id"])
             emit({"kind": "failed", "name": rel, "error": r["error"]})
@@ -198,7 +199,16 @@ def sync(curie, nb, on_event=None) -> list:
             store.drop_orphan(old["source_id"])
         kind = "updated" if old else ("added" if r["status"] == "new" else "linked")
         emit({"kind": kind, "name": rel, "chunks": r.get("chunks"), "embedded": r.get("embedded", True),
-              "secs": round(time.time() - t0, 1)})
+              "secs": round(time.time() - t0, 1), "pictures": r.get("pictures", 0),
+              "pictures_read": r.get("pictures_read", 0), "pictures_failed": r.get("pictures_failed", 0),
+              "no_vision": r.get("no_vision", False)})
+
+    # Pictures that couldn't be read when their file came in (a rate limit): try again.
+    from . import figures
+    try:
+        figures.retry_pending(curie, emit)
+    except Exception:  # noqa: BLE001 — a later retry will do; never block the notebook
+        pass
 
     n = backfill_vectors(curie, nb)
     if n:

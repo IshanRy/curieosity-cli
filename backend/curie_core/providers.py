@@ -83,6 +83,29 @@ def clear_embed_failure() -> None:
         pass
 
 
+def _no_pixels(messages):
+    """The messages for the trace file, with pictures replaced by their size (not megabytes of base64)."""
+    out = []
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list):
+            c = [dict(part, image_url={"url": f"<image, {len(part['image_url']['url']) * 3 // 4 // 1024} KB>"})
+                 if part.get("type") == "image_url" else part for part in c]
+            m = dict(m, content=c)
+        out.append(m)
+    return out
+
+
+def _ollama_message(m):
+    """Ollama takes pictures as a separate "images" list of plain base64."""
+    c = m.get("content")
+    if not isinstance(c, list):
+        return m
+    text = " ".join(str(p.get("text", "")) for p in c if p.get("type") == "text")
+    imgs = [p["image_url"]["url"].split(",", 1)[-1] for p in c if p.get("type") == "image_url"]
+    return dict(m, content=text, images=imgs)
+
+
 def _safe(fn, *a):
     try:
         fn(*a)
@@ -95,6 +118,14 @@ class NoModel(RuntimeError):
 
 
 def _count(msgs) -> int:
+    if any(isinstance(m.get("content"), list) for m in msgs):     # a picture: its text + ~1,500 per image
+        n = 0
+        for m in msgs:
+            c = m.get("content")
+            parts = c if isinstance(c, list) else [{"type": "text", "text": str(c or "")}]
+            for part in parts:
+                n += 1500 if part.get("type") == "image_url" else len(str(part.get("text", ""))) // 4
+        return n
     if _tok is not None:
         try:
             return _tok.messages(msgs)
@@ -107,6 +138,9 @@ class LLM:
     def __init__(self, cfg: Optional[dict] = None, *, timeout: float = 180.0):
         self.cfg = cfg if cfg is not None else config.load()
         self.chain = [p for p in self.cfg.get("providers") or [] if p.get("enabled", True)]
+        # A provider set up before vision existed gets its preset's vision model.
+        self.chain = [dict(p, vision=config.PRESETS.get(p.get("name"), {}).get("vision", ""))
+                      if "vision" not in p else p for p in self.chain]
         # Swap tests: CURIE_SMALL / CURIE_LARGE put another model in that tier for this
         # run only (config.json is untouched), e.g. CURIE_SMALL=openai/gpt-oss-120b.
         for tier in ("small", "large"):
@@ -151,13 +185,14 @@ class LLM:
                 self.emit(kind="skip", agent=agent, provider=name,
                           reason=f"paused for {left}s more after an earlier failure")
                 continue
-            model = p.get(tier) or p.get("large") or p.get("small")
+            # Only a model that can see reads pictures: no falling back to a text model.
+            model = p.get("vision") if tier == "vision" else (p.get(tier) or p.get("large") or p.get("small"))
             if not model:
                 continue
             t0 = time.time()
             room = max_tokens + (THINK_HEADROOM if thinks(model) else 0)
             rec = {"agent": agent, "provider": name, "model": model, "tier": tier,
-                   "in_tokens": _count(messages), "messages": messages,
+                   "in_tokens": _count(messages), "messages": _no_pixels(messages),
                    "max_tokens": room, "answer_budget": max_tokens,
                    "temperature": temperature, "json_mode": json_mode}
             self.emit(kind="start", agent=agent, provider=name, model=model, in_tokens=rec["in_tokens"])
@@ -218,6 +253,23 @@ class LLM:
                 _tok.learn(model, messages, rec["billed_in"])
             return out
         raise NoModel("Every model failed — " + "; ".join(errors[-4:]))
+
+    # ── pictures ────────────────────────────────────────────────────────────
+    def can_see(self) -> bool:
+        return any(p.get("vision") for p in self.chain)
+
+    def see(self, data_url: str, system: str, ask: str, max_tokens: int = 900) -> str:
+        """What a vision model reads in one picture (a data: URL). Raises NoModel if none can."""
+        if not self.can_see():
+            raise NoModel("No vision model is set up (`curie setup` with Gemini or Groq adds one).")
+        out = self._call("vision", "vision", [
+            {"role": "system", "content": system},
+            {"role": "user", "content": [{"type": "text", "text": ask},
+                                         {"type": "image_url", "image_url": {"url": data_url}}]}],
+            json_mode=False, max_tokens=max_tokens, temperature=0.0)
+        if not str(out or "").strip():
+            raise NoModel("the vision model returned nothing")
+        return out
 
     def _streamer(self, stream):
         """Wrap the caller's stream callback so a bug in it can't break the call;
@@ -363,6 +415,7 @@ class LLM:
         return "".join(parts), usage
 
     def _ollama(self, p, model, messages, json_mode, max_tokens, temperature, extras, stream=None):
+        messages = [_ollama_message(m) for m in messages]
         body = {"model": model, "messages": messages, "stream": stream is not None,
                 "options": {"num_ctx": int(p.get("num_ctx") or 16384),
                             "temperature": temperature, "num_predict": max_tokens}}
