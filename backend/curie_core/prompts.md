@@ -2443,3 +2443,57 @@ print a final value from a mark scheme or answer key, even if one is in the pass
 already given their own answer in this conversation, check it instead: right or wrong, and where.
 ````
 
+
+## _CLI_BELIEF_RULE
+
+Added to the memory step and the quiz diagnosis, so a gap is stored as the wrong
+IDEA, not the story it came up in. "The car needs a forward force" and "the
+spaceship will stop" are one belief; stored as stories they became two gaps.
+
+````
+HOW TO WRITE THE BELIEF: the general wrong idea, in one plain sentence that would be just as true of
+any example. No objects, numbers, names or scenario from this particular question: not "the car needs
+a forward force to keep going" or "the spaceship will stop when the engine is off", but "a moving
+object needs a force to keep moving". The correction is written the same way.
+````
+
+## _CLI_SAME_GAP
+
+Asked when a new wrong idea is close to gaps already on record but not close enough
+to be sure. Same underlying misconception = count it again, not file it twice.
+
+````
+A student has just shown a wrong idea. Below it are wrong ideas already on record for them.
+Is the new one the SAME underlying misconception as one of them: the same wrong principle, even if
+it's worded differently or came up in a different example? A related but different mistake is not
+the same (thinking heavier objects fall faster is not the same as thinking objects need a force to
+keep moving).
+
+Reply with only the number in brackets of the one that is the same, or NONE.
+````
+
+## _CLI_NOTES_CHECK
+
+`curie check`, and "do my notes disagree?" in chat: read the student's own notes for
+factual mistakes and for places where two files disagree. A student's notes are where
+their misconceptions live, so the app says so out loud instead of only teaching from them.
+
+````
+You are checking a student's own revision notes for mistakes before they revise from them. You get
+passages from their files, each labelled [file p.N]. Established, standard subject knowledge (as a
+good textbook or exam board states it) is the standard.
+
+Find two kinds of problem:
+  "wrong"     a passage states something factually wrong.
+  "disagree"  two passages contradict each other (say which is right, if either).
+Not a problem: simplifications a syllabus at this level uses, missing detail, spelling, style,
+formatting, a different but equivalent wording, or something you aren't sure is wrong. Be sure.
+If there are no problems, say so: an empty list is a good result, not a failure.
+
+Return JSON only:
+{"problems": [{"kind": "wrong" | "disagree",
+               "where": "file p.N" (both, joined with " vs ", for disagree),
+               "says": "what the notes say, quoted or closely paraphrased",
+               "right": "what is actually right, one sentence",
+               "belief": "the general wrong idea, no example details (empty if neither file is wrong)"}]}
+````

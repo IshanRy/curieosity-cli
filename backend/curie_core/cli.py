@@ -310,6 +310,9 @@ def _sync(c, nb):
 
 def _notebook(c, create=True):
     """The open notebook, synced and scoping every search. With none open, make one."""
+    for name, n in nbmod.prune(c.store):
+        print(dim(f"notebook {name}'s folder is gone, so Curie forgot it too: {n['passages']} passages, "
+                  f"{n['chats']} chats and {n['quizzes']} quizzes deleted (your gaps stay)"))
     nb = nbmod.current(c.cfg, c.store)
     if nb is None:
         # None open (or its folder was moved): reopen the most recent one there is
@@ -539,9 +542,15 @@ def _run_action(c, action, session_debug):
             return
         if kind == "quiz":
             diff = action.get("difficulty") if action.get("difficulty") in quizmod.DIFFICULTY else "medium"
-            _quiz(c, topic, n, diff, session_debug)
+            if action.get("gaps"):
+                _quiz(c, "your gaps", n, diff, session_debug,
+                      make=lambda: quizmod.generate(c, "", n, diff, from_gaps=True))
+            else:
+                _quiz(c, topic, n, diff, session_debug)
         else:
             main(["flashcards", *topic.split(), "-n", str(n)])
+    elif kind == "notes_check":
+        _check_notes(c, action.get("about") or "")
     elif kind == "web":
         if not config.web_url(c.cfg):
             print(dim("(web search isn't set up — `curie setup` to add Firecrawl)"))
@@ -589,7 +598,7 @@ def cmd_chat(a):
             if i is None:
                 continue
             cmd = _SLASH[i][0].split()[0]
-            if cmd in ("/quiz", "/flashcards", "/fix", "/web"):
+            if cmd in ("/quiz", "/flashcards", "/fix", "/web", "/check"):
                 more = _ask_input(dim(f"  {cmd}") + dim(" (topic, or Enter for everything)" if cmd != "/web"
                                                          else " what to search for")).strip()
                 msg = f"{cmd} {more}".strip()
@@ -650,7 +659,7 @@ _SLASH = [("/quiz [topic]", "a 5-question quiz"), ("/flashcards [topic]", "flash
           ("/diagnostic", "one question per topic, then a plan"), ("/next", "what to do now"),
           ("/gaps", "your open misconceptions"), ("/fix [id]", "re-learn a gap"),
           ("/review", "today's mistakes, explained"), ("/web <query>", "search the web, add pages"),
-          ("/sources", "what's in this notebook"), ("/new", "start a fresh conversation"),
+          ("/sources", "what's in this notebook"), ("/check [topic]", "read your notes for mistakes"), ("/new", "start a fresh conversation"),
           ("/steps", "show or hide the live steps"), ("/debug", "show every model call"),
           ("/exit", "back to the home screen")]
 _MENU_STYLE = {"bold": bold, "dim": dim, "accent": lambda x: look.fg("blue", x)}
@@ -679,7 +688,7 @@ def _chat_completion():
 
 
 # Commands chat runs exactly as the terminal does: /plan today == curie plan today
-_CHAT_COMMANDS = ("plan", "diagnostic", "flashcards", "fix", "review", "next")
+_CHAT_COMMANDS = ("plan", "diagnostic", "flashcards", "fix", "review", "next", "check")
 
 
 # ── quizzes ─────────────────────────────────────────────────────────────────
@@ -777,6 +786,10 @@ def cmd_quiz(a):
     c = _curie()
     _notebook(c)
     _watch(c, a.quiet)
+    if getattr(a, "gaps", False):
+        _quiz(c, "your gaps", a.n, a.difficulty, a.debug,
+              make=lambda: quizmod.generate(c, "", a.n, a.difficulty, from_gaps=True))
+        return
     _quiz(c, " ".join(a.topic), a.n, a.difficulty, a.debug)
 
 
@@ -1362,6 +1375,43 @@ def cmd_eval(a):
     print(dim(f"report: {out}"))
 
 
+# ── curie check: read the notes for mistakes ────────────────────────────────
+def _check_notes(c, about=""):
+    from . import notes_check
+    print(dim("\nreading your notes" + (f" on {about}" if about else "") + " for mistakes…"))
+    try:
+        r = notes_check.check(c, about)
+    except NoModel as e:
+        print(red(f"No model answered: {e}"))
+        return
+    if not r["total"]:
+        print("There are no notes in this notebook yet.")
+        return
+    part = "" if r["checked"] >= r["total"] else f" ({r['checked']} of {r['total']} passages)"
+    if not r["problems"]:
+        print(green("✓ ") + f"Nothing wrong found in your notes{part}, and no two files disagree.")
+        print(dim("  (a model read them: it can miss things, so it's a check, not a guarantee)"))
+        return
+    n = len(r["problems"])
+    print(pink(f"✎ {n} thing{'s' if n != 1 else ''} in your notes to look at{part}:"))
+    for p in r["problems"]:
+        tag = "these disagree" if p["kind"] == "disagree" else "this looks wrong"
+        print("\n" + pink(f"  {tag} · ") + dim(p["where"] or ""))
+        print(_wrap(f"your notes: {p['says']}", "    "))
+        print(look.fg("blue", "    actually: ") + _wrap(p["right"], "    ").lstrip())
+    new = [g for g in r["gaps"] if g.get("new")]
+    if r["gaps"]:
+        print(dim(f"\n{len(r['gaps'])} saved to your gaps" + (f" ({len(new)} new)" if len(new) != len(r["gaps"]) else "")
+                  + " — `curie fix` to re-learn them, or fix the files themselves."))
+
+
+def cmd_check(a):
+    c = _curie()
+    _notebook(c)
+    _watch(c, a.quiet)
+    _check_notes(c, " ".join(a.topic))
+
+
 # ── curie look: replay every moment of the look, no model needed ────────────
 _DEMO_Q = "why does a plant cell go turgid?"
 _DEMO_A = ("Water enters the cell by osmosis because the cell sap is more dilute than the water outside. "
@@ -1521,6 +1571,7 @@ def main(argv=None):
     s.add_argument("--difficulty", choices=quizmod.DIFFICULTY, default="medium")
     s.add_argument("--debug", action="store_true")
     s.add_argument("--quiet", action="store_true", help="don't show the live steps")
+    s.add_argument("--gaps", action="store_true", help="one question on each of your open gaps")
     s.set_defaults(fn=cmd_quiz)
 
     s = sub.add_parser("plan", help="your study plan: show | new | today | done <n> | drop <topic>")
@@ -1600,6 +1651,11 @@ def main(argv=None):
         except KeyboardInterrupt:
             print()
             return 0
+    s = sub.add_parser("check", help="read your notes for mistakes, and files that disagree")
+    s.add_argument("topic", nargs="*", help="only the notes on this (default: the whole notebook)")
+    s.add_argument("--quiet", action="store_true")
+    s.set_defaults(fn=cmd_check)
+
     s = sub.add_parser("look")             # hidden: replays every moment of the look
     s.add_argument("what", nargs="?", default="all")
     s.set_defaults(fn=cmd_look)

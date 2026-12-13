@@ -83,6 +83,8 @@ Curie reads the open notebook's folder before every command, and before every me
 
 With no notebook yet, the first command that needs one makes one for you, named after today's date. Folders you make by hand inside `~/Curie` count as notebooks too.
 
+Delete a notebook's folder and Curie forgets it too: its passages, chats, quizzes and plan are deleted from `~/.curie/curie.db` (and the file is compacted, so the text doesn't linger in it). Your gaps stay, since they're about you. A notebook on a drive that's simply unplugged is left alone.
+
 ## Studying: plans, the diagnostic, flashcards, gaps
 
 These are the web app's study features, working on the open notebook.
@@ -104,7 +106,11 @@ It's saved in the notebook as `generated/Study plan.md`, with ticks for what's d
 
 **Flashcards.** `curie flashcards [topic] [-n 10]` writes cards from your notes and runs through them: Enter flips, `y`/`n` for whether you knew it, and the ones you didn't come round once more. They're saved as Markdown and as a `.tsv` you can import into Anki.
 
-**Gaps.** A wrong quiz answer is no longer filed as "Picked X for: …". The small model names the belief behind it and how it led you there. A gap is matched against every gap on file, by meaning and by wording, so the same mistake from three questions is one gap counted three times. A gap you'd closed that comes back is re-opened. A right answer only counts toward closing a gap once the small model confirms it's really about that gap. `curie gaps` shows each one's **hold**: full until you first get it right, then fading by half every half-life (1 day, doubling with each right answer).
+**Gaps.** A wrong quiz answer is no longer filed as "Picked X for: …". The small model names the belief behind it and how it led you there. A gap is stored as the general wrong idea, not the example it came up in, and matched against every gap on file by meaning and by wording; close calls go to the small model ("is this the same wrong principle?"). So "the car needs a forward force" and "the spaceship will stop" are one gap counted twice. A gap you'd closed that comes back is re-opened. A right answer only counts toward closing a gap once the small model confirms it's really about that gap. `curie gaps` shows each one's **hold**: full until you first get it right, then fading by half every half-life (1 day, doubling with each right answer).
+
+**Your notes can be wrong.** They're where misconceptions live, so Curie doesn't treat them as gospel. When an answer touches a wrong passage, the reviewer says so ("your notes may be wrong here") and files it as a gap; the answer isn't bent to match the notes. `curie check [topic]` (or asking "do my notes disagree?" in chat) reads the notebook on purpose for wrong facts and files that contradict each other.
+
+**Quizzing your gaps.** `curie quiz --gaps` (or "quiz me on what I get wrong") writes one question per open gap, strongest first, with the correction on record as the right answer, even where a passage disagrees. Getting it right counts toward closing that gap; wrong counts it again. Ordinary quizzes see the questions already asked in the notebook and draw a different mix of passages each time, so they don't repeat themselves.
 
 **Re-teaching.** `curie fix [id]` takes a gap (your strongest, if you don't say) and teaches it in one style: the full mechanism, an analogy, or the simplest version. Then it checks you with a question built only from that explanation. Get it wrong and it switches style, never repeating one that failed. After three it stops and asks where it's losing you. Set `"explain_style": "analogy" | "technical" | "simple"` in `~/.curie/config.json` to choose where it starts.
 

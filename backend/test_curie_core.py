@@ -56,7 +56,7 @@ def _vec(text):
     return v
 
 
-REVIEW_SYSTEMS, TUTOR_SYSTEMS, TUTOR_USERS, BODIES, STREAMED = [], [], [], [], []
+REVIEW_SYSTEMS, TUTOR_SYSTEMS, TUTOR_USERS, BODIES, STREAMED, QUIZ_USERS = [], [], [], [], [], []
 ROUTES = {   # message text -> what the fake router says
     "explain that more simply": {"can_answer": True, "skill": "documents",
                                  "answer": "Sure! " + "Osmosis is when water moves. " * 12},
@@ -132,8 +132,23 @@ def _reply(messages):
         CALLS.append("day_review")
         return json.dumps({"areas": [{"topic": "Direction of osmosis", "why": "Reverses the gradient.",
                                       "fix": "Draw the gradient before answering."}]})
+    if "A student has just shown a wrong idea" in system:
+        CALLS.append("gap_same")
+        if "spaceship" in user.lower():
+            for ln in user.splitlines():
+                m = re.match(r"\[(\d+)\].*keep moving", ln)
+                if m:
+                    return f"[{m.group(1)}]"
+        return "NONE"
+    if "checking a student's own revision notes" in system:
+        CALLS.append("notes_check")
+        return json.dumps({"problems": [{"kind": "wrong", "where": "osmosis.md",
+                                         "says": "osmosis is the movement of solute",
+                                         "right": "osmosis is the movement of water",
+                                         "belief": "osmosis moves solute particles"}]})
     if "You are an exam author" in system:
         CALLS.append("quiz")
+        QUIZ_USERS.append(user)
         n = int(re.search(r"Write (\d+)", user, re.I).group(1))
         asked = re.findall(r"^\d+\. (.+)$", user, re.M)   # a diagnostic lists its topics
         return json.dumps({"questions": [
@@ -730,6 +745,68 @@ ps = [{"name": "chapter4.pdf", "page": "p.2"}, {"name": "chapter4.pdf", "page": 
 check("B5: citations keep the pages, and only pages a passage really came from",
       _tutor._cite(["chapter4.pdf p.5", "chapter4.pdf p.2", "chapter4.pdf p.9", "notes.md"], ps)
       == ["chapter4.pdf p.2, p.5", "notes.md"])
+
+# ── the audit: B6–B11 ───────────────────────────────────────────────────────
+print("audit fixes 2")
+from curie_core import notebooks as _nbm, notes_check as _nc, quiz as _qz  # noqa: E402
+from curie_core.store import Store as _St  # noqa: E402
+g1 = c.record_gap("A moving object needs a force to keep moving", "No force is needed to keep moving.",
+                  topic="forces")
+CALLS.clear()
+g2 = c.record_gap("Thinks the spaceship will stop when its engine is off", "", topic="forces")
+check("B6: the same wrong idea in another example counts the gap again, not a second gap",
+      "gap_same" in CALLS and not g2["new"] and g2["id"] == g1["id"])
+check("B6: gaps are asked for as the general idea, not the story",
+      "any example" in prompts.get("_CLI_BELIEF_RULE"))
+c.store.credit_misconception(g1["id"])
+c.store._x("UPDATE misconceptions SET last_right_at = ? WHERE id = ?", (time.time() - 20 * 86400, g1["id"]))
+c.record_gap("A moving object needs a force to keep moving", "", topic="forces")
+check("B7: a gap that comes back has its full hold again (1.0), not the old decayed one",
+      _St.strength(c.store.misconception(g1["id"])) == 1.0)
+check("B8: a question followed by a claim is checked for a misconception",
+      _tutor._might_assert("What do my notes say? I reckon heavier things fall faster")
+      and not _tutor._might_assert("what is osmosis in plant cells"))
+r = c.ask("Do my files disagree?")
+check("notes: 'do my files disagree?' goes to the notes check, not the tutor",
+      r["action"] and r["action"]["type"] == "notes_check")
+res = _nc.check(c)
+check("notes: the notes check reports the mistake and files it as a gap from the notes",
+      res["problems"] and res["problems"][0]["right"] == "osmosis is the movement of water"
+      and any(g["origin"] == "notes" and "solute" in g["description"] for g in c.store.open_misconceptions(200)))
+q1 = _qz.generate(c, "osmosis", 2)
+c.store.add_quiz("osmosis", q1["items"])
+QUIZ_USERS.clear()
+_qz.generate(c, "osmosis", 2)
+check("quiz: questions already asked are listed so they aren't asked again",
+      "ALREADY ASKED" in QUIZ_USERS[-1] and q1["items"][0]["question"][:40] in QUIZ_USERS[-1])
+r = c.ask("quiz me on what I get wrong")
+check("quiz: 'quiz me on what I get wrong' is a quiz on the gap store", r["action"].get("gaps") is True)
+gq = _qz.generate(c, "", 2, from_gaps=True)
+gid = gq["items"][0]["gap_id"]
+check("quiz: a gaps quiz writes each question for one gap, with its correction as the answer",
+      gid and "right idea" in QUIZ_USERS[-1] and "authoritative" in QUIZ_USERS[-1])
+seen0 = c.store.misconception(gid)["seen"]
+wrong = next(i for i in range(len(gq["items"][0]["options"])) if i != gq["items"][0]["correct_index"])
+qid = c.store.add_quiz("your gaps", gq["items"])
+_qz.mark(c, qid, gq["items"][0], wrong)
+check("quiz: getting a gap's question wrong counts THAT gap again",
+      c.store.misconception(gid)["seen"] == seen0 + 1)
+gone_dir = os.path.join(os.environ["CURIE_NOTEBOOKS"], "Temp notes")
+os.makedirs(gone_dir, exist_ok=True)
+with open(os.path.join(gone_dir, "secret.md"), "w") as f:
+    f.write("# Secret\nThe launch code for the school hackathon is lemon-tree-42, keep it private.\n")
+tnb = _nbm.find(c.store, "Temp notes")
+_nbm.sync(c, tnb)
+had = c.store._all("SELECT COUNT(*) AS n FROM chunks WHERE text LIKE '%lemon-tree-42%'")[0]["n"]
+import shutil as _sh  # noqa: E402
+_sh.rmtree(gone_dir)
+gone = _nbm.prune(c.store)
+check("deleting a notebook's folder deletes its passages from curie.db too",
+      had and gone and gone[0][0] == "Temp notes"
+      and c.store._all("SELECT COUNT(*) AS n FROM chunks WHERE text LIKE '%lemon-tree-42%'")[0]["n"] == 0
+      and not c.store._all("SELECT 1 FROM notebooks WHERE name = 'Temp notes'"))
+with open(c.store.path, "rb") as f:
+    check("…and the text doesn't linger in the database file", b"lemon-tree-42" not in f.read())
 
 # ── the look: colours, the pen, the openings ───────────────────────────────
 print("look")

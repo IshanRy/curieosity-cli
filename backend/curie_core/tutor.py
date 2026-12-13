@@ -51,6 +51,18 @@ _SOCIAL = re.compile(
     r"who are you|what are you|what can you do|how are you|help|"
     r"(?:please )?(?:answer|reply|respond|talk|speak|write)(?: to me)? in [a-z]+(?: from now on)?|"
     r"(?:be )?(?:more )?(?:brief|shorter|concise)(?: please)?)\W*)+", re.I)
+_GAPS_INTENT = re.compile(
+    r"\b(what i (keep )?(get|got|getting) wrong|my (mistakes|gaps|weak (spots|points|areas)|misconceptions|"
+    r"wrong answers)|things i (get|got|keep getting) wrong|where i('?m| am) weak|i keep (getting|messing))", re.I)
+_NOTES = r"(notes|files|sources|material|pdfs?|documents?|slides|textbook|sheets?)"
+_NOTES_CHECK = re.compile(
+    r"\b(" + _NOTES + r"\s+(disagree|contradict|conflict|consistent|agree)|"
+    r"(do|does|are|is|did|could|might)\s+(my|the|these|any of my)\s+(\w+\s+){0,2}" + _NOTES
+    + r"\s+(\w+\s+){0,2}(right|correct|wrong|accurate|have (any )?(mistakes|errors)|contain (any )?(mistakes|errors)|"
+    r"disagree|contradict|consistent|agree|make sense)|"
+    r"(mistakes?|errors?|wrong things?|inaccurac(y|ies)|contradictions?)\s+in\s+(my|the)\s+(\w+\s+){0,2}" + _NOTES
+    + r"|check\s+(my|the)\s+(\w+\s+){0,2}" + _NOTES + r"(\s+for\s+(mistakes|errors))?|"
+    r"fact[- ]?check\s+(my|the))", re.I)
 _OVERVIEW = re.compile(r"\b(what('?s| is) (this|it|in here|the notebook) about|what'?s in (here|this|my notes)|"
                        r"overview|summar(y|ise|ize) (this|everything|my notes|the notebook))\b", re.I)
 _NUMBERED_Q = re.compile(r"\b(q\s?\d+|question\s+\d+|(ex(ercise)?|problem|no\.?|number|part)\s*\d+[a-z]?|"
@@ -145,13 +157,26 @@ _QUESTION_START = re.compile(
     r"show|list|quiz|test|help|please|summari[sz]e|compare)\b", re.I)
 
 
+_BELIEF = re.compile(
+    r"\b(i think|i thought|i reckon|i believe|i guess|i assume|i figured|i'?m (pretty |fairly )?sure|"
+    r"i was taught|my teacher said|isn'?t (it|that)|is it true|am i right|right\?|correct\?|"
+    r"so (basically|it'?s|that means)|doesn'?t (it|that)|which means|because)\b", re.I)
+
+
 def _might_assert(message: str) -> bool:
+    """Could this message state something the student believes? Then the memory step
+    checks it. Every sentence counts, not just the first: "What do my notes say? I
+    reckon heavier things fall faster" starts as a question and still makes a claim."""
     m = str(message or "").strip()
     if len(m.split()) < 4:
         return False
-    if _QUESTION_START.match(m) and not re.search(r"\b(i think|isn't|is it true|so .* right)\b", m, re.I):
-        return False
-    return True
+    if _BELIEF.search(m):
+        return True
+    for sent in re.split(r"(?<=[.?!])\s+|\n+", m):
+        sent = sent.strip()
+        if len(sent.split()) >= 4 and not sent.endswith("?") and not _QUESTION_START.match(sent):
+            return True
+    return False
 
 
 class AnswerStream:
@@ -300,6 +325,12 @@ class Curie:
                 pl["ended_at"] = f"router answered by itself ({skill}: short social or clarifying reply)"
                 return {"answer": router_answer, "skill": skill}
             pl["router_answer_ignored"] = router_answer
+        # "Do my notes disagree?" / "are my notes right?": read the notes on purpose for
+        # mistakes, rather than teaching from them (which is what the tutor would do).
+        if _NOTES_CHECK.search(message):
+            pl["ended_at"] = "handed to the notes check"
+            return {"answer": "", "skill": "notes_check",
+                    "action": {"type": "notes_check", "about": target, "asked": True}}
         if skill == "off_topic":
             return {"answer": "That's not something I can help with. I'm here for your studying, so "
                               "ask me anything about your notes.", "skill": skill}
@@ -313,6 +344,11 @@ class Curie:
             # never the request's own wording ("test me"): the router's subject, or what's left
             # of the message once the asking words are gone, or "" = the whole notebook
             topic = target or " ".join(w for w in retrieve.content_words(message) if w not in _ASKING)
+            if _GAPS_INTENT.search(message):          # "quiz me on what I get wrong": the gap store
+                pl["ended_at"] = f"handed to the quiz generator, on your open gaps ({n})"
+                return {"answer": "", "skill": skill,
+                        "action": {"type": "quiz", "gaps": True, "topic": "your gaps", "count": n,
+                                   "asked": True, "difficulty": str(route.get("difficulty") or "medium")}}
             pl["ended_at"] = f"handed to the {kind} generator ({n} on {topic!r})"
             return {"answer": "", "skill": skill,
                     "action": {"type": kind, "topic": topic, "count": n, "asked": True,
@@ -486,7 +522,7 @@ class Curie:
 
     def _spot_misconception(self, message: str, answer: str):
         v = self.llm.json("memory", "small", [
-            {"role": "system", "content": _P("_CHAT_MISCONCEPTION_SYSTEM")},
+            {"role": "system", "content": _P("_CHAT_MISCONCEPTION_SYSTEM") + "\n\n" + _P("_CLI_BELIEF_RULE")},
             {"role": "user", "content": f"STUDENT'S MESSAGE:\n{message[:800]}\n\nTUTOR'S REPLY:\n{answer[:1500]}"}],
             max_tokens=400, temperature=0.0)
         if not v or v.get("wrong") is not True or not str(v.get("belief") or "").strip():

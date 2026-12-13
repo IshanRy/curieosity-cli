@@ -57,6 +57,19 @@ def create(store, name: str = "") -> dict:
     return store.add_notebook(name, path)
 
 
+def prune(store) -> list:
+    """Notebooks whose folder was deleted: forget everything that came from them, so
+    deleting the folder really deletes your notes from Curie too. Only when the folder
+    is gone from a place that's still there: a notebook on an unplugged drive (its
+    parent folder missing too) is left alone. -> [(name, counts)]"""
+    gone = []
+    for nb in store.notebooks():
+        path = nb["path"]
+        if not os.path.isdir(path) and os.path.isdir(os.path.dirname(path)):
+            gone.append((nb["name"], store.forget_notebook(nb["id"])))
+    return gone
+
+
 def discover(store) -> list:
     """Every notebook whose folder exists, registering folders made by hand in Finder."""
     known = {nb["path"]: nb for nb in store.notebooks()}

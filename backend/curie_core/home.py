@@ -100,6 +100,10 @@ def _topics(c, nb, plan):
             known = "not tested" if t.get("mastery") is None else f"{round(t['mastery'])}% known"
             rows.append((t["topic"], known))
             names.append(t["topic"])
+    open_gaps = c.store.open_count()
+    if open_gaps:
+        rows.insert(1, ("My gaps", f"one question on each of your {min(open_gaps, 10)} strongest"))
+        names.insert(1, "\x00gaps")
     rows.append(("Type a topic…", ""))
     i = pick(rows, title="\nWhich topic?")
     if i is None:
@@ -120,6 +124,9 @@ def quiz_menu(c, nb, plan):
     if j is None:
         return
     _, n, diff = sizes[j]
+    if topic == "\x00gaps":
+        run_cmd("quiz", "--gaps", "-n", n, "--difficulty", diff)
+        return
     run_cmd("quiz", *topic.split(), "-n", n, "--difficulty", diff)
 
 
@@ -127,6 +134,8 @@ def flashcards_menu(c, nb, plan):
     topic = _topics(c, nb, plan)
     if topic is None:
         return
+    if topic == "\x00gaps":
+        topic = ""
     run_cmd("flashcards", *topic.split(), "-n", "10")
 
 
@@ -245,7 +254,8 @@ def open_folder(nb):
 def notebook_menu(c, nb):
     cli = _ui()
     nbs = [x for x in nbmod.discover(c.store) if os.path.isdir(x["path"])]
-    rows = [("Add files: open this notebook's folder", ""), ("What's in this notebook", "")]
+    rows = [("Add files: open this notebook's folder", ""), ("What's in this notebook", ""),
+            ("Check my notes for mistakes", "wrong facts, files that disagree")]
     rows += [(("● " if x["path"] == nb["path"] else "  ") + x["name"], f"{x.get('n_files', 0)} files")
              for x in nbs]
     rows.append(("New notebook…", ""))
@@ -256,12 +266,14 @@ def notebook_menu(c, nb):
         open_folder(nb)
     elif i == 1:
         run_cmd("sources")
+    elif i == 2:
+        run_cmd("check")
     elif i == len(rows) - 1:
         name = ask("  name (e.g. Chem paper 2)").strip()
         if name:
             run_cmd("new", name)
     else:
-        target = nbs[i - 2]
+        target = nbs[i - 3]
         if target["path"] != nb["path"]:
             nbmod.use(c.cfg, c.store, target)
             print(cli.dim(f"\nswitched to {target['name']}"))

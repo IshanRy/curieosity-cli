@@ -39,6 +39,7 @@ THE DAY'S REVIEW (review_day)
 from __future__ import annotations
 
 import json
+import re
 import math
 import time
 
@@ -47,6 +48,7 @@ import prompts
 from .grading import _gap_overlap, _same_gap
 
 DEDUP = 0.75
+MAYBE = 0.4             # closer than this (but under DEDUP): ask the small model if it's the same
 RELEVANT_K = 3          # at most this many gaps go to the tutor with a message
 RELEVANT_COS = 0.62     # how close a gap must be to the message (BGE-small; tune per embedder)
 RELEVANT_WORDS = 0.15   # word overlap that counts on its own (no embedder, or very literal matches)
@@ -76,23 +78,58 @@ def record(curie, description: str, correction: str = "", origin: str = "chat",
     if model:
         got = llm.embed([description])
         vec = got[0] if got else None
-    for g in store.all_misconceptions():                 # open ones first
+    rows = store.all_misconceptions()                    # open ones first
+    close = []                                           # near, but not near enough to be sure
+    for g in rows:
         near = False
+        cos = 0.0
         if vec and g["embedding"] and g["embed_model"] == model:
             try:
-                near = _cos(vec, json.loads(g["embedding"])) >= DEDUP
+                cos = _cos(vec, json.loads(g["embedding"]))
+                near = cos >= DEDUP
             except (TypeError, ValueError):
                 near = False
         same = (near or _same_gap(g["description"], description)
                 or (_same_topic(g["topic"], topic) and _gap_overlap(g["description"], description) >= 0.2))
         if not same:
+            if (cos >= MAYBE or _gap_overlap(g["description"], description) >= 0.15
+                    or (g["resolved_at"] is None and _same_topic(g["topic"], topic))):
+                close.append((max(cos, _gap_overlap(g["description"], description)), g))
             continue
-        reopened = g["resolved_at"] is not None
-        store.bump_misconception(g["id"], reopen=reopened)
-        return {"id": g["id"], "description": g["description"], "new": False, "reopened": reopened}
+        return _count_again(store, g)
+    # Close calls go to the small model: the same wrong principle in a different example
+    # ("the car needs a forward force" / "the spaceship will stop") is one gap, not two.
+    close.sort(key=lambda x: -x[0])
+    g = _same_as(curie, description, [g for _, g in close[:4]])
+    if g:
+        return _count_again(store, g)
     mid = store.add_misconception(description, correction, topic, origin, why=why,
                                   embedding=vec, embed_model=model if vec else "")
     return {"id": mid, "description": description, "new": True, "reopened": False}
+
+
+def _count_again(store, g) -> dict:
+    reopened = g["resolved_at"] is not None
+    store.bump_misconception(g["id"], reopen=reopened)
+    return {"id": g["id"], "description": g["description"], "new": False, "reopened": reopened}
+
+
+def _same_as(curie, description, candidates):
+    """The candidate that's the same misconception as `description`, by the small model. Or None."""
+    if not candidates:
+        return None
+    listing = "\n".join(f"[{i}] {g['description'][:220]}" for i, g in enumerate(candidates))
+    try:
+        out = curie.llm.text("gap_same", "small", [
+            {"role": "system", "content": prompts.get("_CLI_SAME_GAP")},
+            {"role": "user", "content": f"NEW: {description[:300]}\n\nON RECORD:\n{listing}"}],
+            max_tokens=40, temperature=0.0)
+    except Exception:  # noqa: BLE001 — no model: file it new rather than guess
+        return None
+    m = re.search(r"\[?(\d+)\]?", str(out or "")) if "none" not in str(out or "").lower() else None
+    if m and int(m.group(1)) < len(candidates):
+        return candidates[int(m.group(1))]
+    return None
 
 
 def relevant(curie, text: str, k: int = RELEVANT_K) -> list:
@@ -179,7 +216,8 @@ def diagnose(curie, item: dict, chosen: str) -> dict:
          "difficulty": item.get("difficulty", "")}
     try:
         v = curie.llm.json("diagnose", "small", [
-            {"role": "system", "content": prompts.get("_DIAGNOSE_SYSTEM_PROMPT")},
+            {"role": "system", "content": prompts.get("_DIAGNOSE_SYSTEM_PROMPT") + "\n\n"
+             + prompts.get("_CLI_BELIEF_RULE")},
             {"role": "user", "content": "Questions they got wrong:\n" + json.dumps([q], ensure_ascii=False)}],
             max_tokens=500, temperature=0.2)
     except Exception:  # noqa: BLE001

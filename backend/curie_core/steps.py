@@ -40,14 +40,17 @@ _SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 NAMES = {"router": "route", "tutor": "write", "review": "check", "memory": "remember",
          "quiz": "quiz", "find": "find", "embed": "embed", "syllabus": "topics", "diagnose": "diagnose",
          "gap_match": "match gap", "flashcards": "cards", "explain": "teach", "plan_notes": "plan notes",
-         "kickoff": "opening", "plan_merge": "subjects", "day_review": "review"}
+         "kickoff": "opening", "plan_merge": "subjects", "day_review": "review", "gap_same": "same gap?",
+         "revise": "fix", "notes_check": "check notes"}
 DOING = {"router": "deciding what you're asking", "tutor": "writing the answer",
          "review": "checking it against your notes", "memory": "looking for a misconception",
          "quiz": "writing questions", "embed": "embedding",
          "syllabus": "reading what your notes teach", "diagnose": "working out what went wrong",
          "gap_match": "checking which gap this answers", "flashcards": "writing flashcards",
          "explain": "writing the explanation", "plan_notes": "writing a step per topic",
-         "kickoff": "writing the first lesson", "day_review": "grouping your mistakes"}
+         "kickoff": "writing the first lesson", "day_review": "grouping your mistakes",
+         "gap_same": "checking it isn't a gap you already have", "revise": "fixing what the check found",
+         "notes_check": "reading your notes for mistakes"}
 
 
 def _c(code, s):

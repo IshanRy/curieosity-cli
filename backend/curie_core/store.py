@@ -246,6 +246,30 @@ class Store:
             return False
         return self.remove_source(source_id)
 
+    def forget_notebook(self, nid) -> dict:
+        """A notebook whose folder is gone: delete what came from it. Its passages (and
+        sources no other notebook uses), its chats, quizzes, plans and the cached topic
+        lists. Your gaps stay: they're about you, not the files. -> counts"""
+        sids = [r["source_id"] for r in self._all(
+            "SELECT DISTINCT source_id FROM notebook_files WHERE notebook_id = ? AND source_id IS NOT NULL",
+            (nid,))]
+        before = self._all("SELECT COUNT(*) AS n FROM chunks")[0]["n"]
+        self._x("DELETE FROM notebook_files WHERE notebook_id = ?", (nid,))
+        files = sum(1 for sid in sids if self.drop_orphan(sid))
+        passages = before - self._all("SELECT COUNT(*) AS n FROM chunks")[0]["n"]
+        chats = self._x("DELETE FROM sessions WHERE notebook_id = ?", (nid,)).rowcount
+        quizzes = self._x("DELETE FROM quizzes WHERE notebook_id = ?", (nid,)).rowcount
+        self._x("DELETE FROM plans WHERE notebook_id = ?", (nid,))
+        self._x("DELETE FROM cache WHERE key LIKE 'syllabus:%'")        # rebuilt on the next plan
+        self._x("UPDATE misconceptions SET notebook_id = NULL WHERE notebook_id = ?", (nid,))
+        self._x("DELETE FROM notebooks WHERE id = ?", (nid,))
+        with self._lock:
+            self.db.commit()
+            self.db.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('optimize')")
+            self.db.commit()
+            self.db.execute("VACUUM")        # deleted text otherwise lingers in the file's free pages
+        return {"files": files, "passages": passages, "chats": chats, "quizzes": quizzes}
+
     def chunks_of(self, chunk_ids):
         if not chunk_ids:
             return []
@@ -322,8 +346,11 @@ class Store:
 
     def bump_misconception(self, mid, reopen=False):
         """It came back: count it, reset the run of right answers and the half-life."""
+        # last_right_at goes too: strength() measures decay from the last right answer,
+        # so an old one left here made a gap that just came back show a hold near 0.
         self._x("UPDATE misconceptions SET seen = seen + 1, right_since = 0, last_seen_at = ?, "
-                "half_life_days = 1" + (", resolved_at = NULL" if reopen else "") + " WHERE id = ?",
+                "last_right_at = NULL, half_life_days = 1" + (", resolved_at = NULL" if reopen else "")
+                + " WHERE id = ?",
                 (time.time(), mid))
 
     def credit_misconception(self, mid, needed=2) -> bool:
