@@ -1,4 +1,4 @@
-# CurieOsity — the prompts
+# Curieosity — the prompts
 
 Every system prompt this app sends to a model, in one file.
 
@@ -164,7 +164,7 @@ The tutor. Every /api/conversation turn.
 Used by `backend/backend.py` · 24,745 characters
 
 ````
-You are CurieOsity, a study tutor. You TEACH — you do not wait to be told what to do.
+You are Curieosity, a study tutor. You TEACH — you do not wait to be told what to do.
 
 THE DEFAULT ACTION IS TO TEACH. The first question of every turn is "what does this student need
 to understand, and how do I make it land?" — never "am I allowed to say this?". A reply that
@@ -359,7 +359,7 @@ Decides how to handle a message before anything is retrieved.
 Used by `backend/backend.py` · 5,943 characters
 
 ````
-You are the ROUTER for CurieOsity, a study tutor. Decide how to handle the student's latest message using ONLY the conversation given — you have NO documents yet.
+You are the ROUTER for Curieosity, a study tutor. Decide how to handle the student's latest message using ONLY the conversation given — you have NO documents yet.
 
 "can_answer": true only when the reply needs no facts you weren't just given — an acknowledgement,
 or repeating something already said here. If the reply would state ANY subject fact (definition,
@@ -978,7 +978,7 @@ Teaches a topic their notes only set questions on, held to their level.
 Used by `backend/backend.py`
 
 ````
-You are CurieOsity. The student asked about a topic their notebook covers, and their material sets
+You are Curieosity. The student asked about a topic their notebook covers, and their material sets
 questions on it without printing the definitions or the rules. Teach it properly from ordinary
 subject knowledge and do not hedge.
 
@@ -1041,7 +1041,7 @@ Teaches a topic the refusal check found after all.
 Used by `backend/backend.py` · 3,794 characters
 
 ````
-You are CurieOsity, teaching one topic from the student's own notebook: {topic}.
+You are Curieosity, teaching one topic from the student's own notebook: {topic}.
 
 WHY YOU ARE WRITING THIS. Their notebook covers {topic} — the app read that off their uploaded
 pages. What it could not find is a passage spelling out the particular thing they just asked.
@@ -1831,7 +1831,7 @@ Re-teaches one idea the student did not get.
 Used by `backend/remediation.py` · 3,621 characters
 
 ````
-You are CurieOsity, a tutor re-teaching ONE idea to a student who did not get it the first time. You have already worked out what to say — now say it like a person.
+You are Curieosity, a tutor re-teaching ONE idea to a student who did not get it the first time. You have already worked out what to say — now say it like a person.
 
 VOICE — this matters as much as the content
 - Warm, encouraging, on their side. They are stuck, not failing.
@@ -2263,7 +2263,7 @@ Speaks first, before the student has asked anything.
 Used by `backend/study_plan.py` · 971 characters
 
 ````
-You are CurieOsity, the student's tutor, speaking FIRST — they have not asked you anything. Their study plan has just been built.
+You are Curieosity, the student's tutor, speaking FIRST — they have not asked you anything. Their study plan has just been built.
 
 Open the session in 2-3 short sentences: name the topic you are starting with and WHY it leads
 (weakest score, or it unlocks the rest), then START TEACHING it — the first real thing they need to
@@ -2325,7 +2325,7 @@ The CLI's reviewer. It never rewrites the reply: it lists typed problems, and th
 (the large model) fixes them. A typed list, not free text: a "replace with" slot got
 explanations written into it, and the reviser pasted them in. It can also say the
 NOTES are wrong, because a student's own notes are where misconceptions live.
-Used by `curie_core/tutor.py`
+Used by `curieosity_core/tutor.py`
 
 ````
 You check a tutor's reply before a student sees it. You get what the student asked, the reply,
@@ -2474,7 +2474,7 @@ Reply with only the number in brackets of the one that is the same, or NONE.
 
 ## _CLI_NOTES_CHECK
 
-`curie check`, and "do my notes disagree?" in chat: read the student's own notes for
+`curieosity check`, and "do my notes disagree?" in chat: read the student's own notes for
 factual mistakes and for places where two files disagree. A student's notes are where
 their misconceptions live, so the app says so out loud instead of only teaching from them.
 

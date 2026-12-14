@@ -1,4 +1,4 @@
-"""Everything Curie remembers, in one SQLite file on this machine (~/.curie/curie.db).
+"""Everything Curieosity remembers, in one SQLite file on this machine (~/.curieosity/curieosity.db).
 
 The web app keeps the same things in Supabase, encrypted per user. Locally there
 is one user and the file never leaves the disk, so it is plain SQLite with
@@ -16,7 +16,7 @@ Tables
   attempts        each answer you gave, right or wrong
   plans           a notebook's study plan (study_plan.py's payload), and what's done
   cache           model answers worth keeping (the syllabus of a set of notes)
-  notebooks       a folder in ~/Curie you study from (see notebooks.py)
+  notebooks       a folder in ~/Curieosity you study from (see notebooks.py)
   notebook_files  which file in that folder is which source
 
 A source is stored once however many notebooks it is in: dropping the same PDF
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS notebook_files (
   mtime REAL, size INTEGER, PRIMARY KEY (notebook_id, rel_path));
 """
 
-# Columns added after the first release; an older curie.db gets them on open.
+# Columns added after the first release; an older curieosity.db gets them on open.
 _ADDED_COLUMNS = (("sessions", "notebook_id", "INTEGER"), ("quizzes", "notebook_id", "INTEGER"),
                   ("quizzes", "file", "TEXT DEFAULT ''"), ("quizzes", "kind", "TEXT DEFAULT 'quiz'"),
                   # gaps: dedup by meaning, the notebook they came from, how they were
@@ -256,7 +256,7 @@ class Store:
         """Delete a notebook-only source no notebook links any more. True if deleted."""
         r = self._all("SELECT origin FROM sources WHERE id = ?", (source_id,))
         if not r or not str(r[0]["origin"] or "").startswith("notebook:"):
-            return False            # added with the old global `curie add`: leave it be
+            return False            # added with the old global `curieosity add`: leave it be
         if self._all("SELECT 1 FROM notebook_files WHERE source_id = ? LIMIT 1", (source_id,)):
             return False
         return self.remove_source(source_id)

@@ -14,7 +14,7 @@ switches) before giving up on that provider, because small local servers reject
 parameters they do not know.
 
 Every call is logged to `trace` (agent, provider, model, tokens in/out, time),
-which `curie --debug` prints, the CLI's version of the web app's debug mode.
+which `curieosity --debug` prints, the CLI's version of the web app's debug mode.
 """
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def _embed_failure() -> str:
     if left <= 0:
         return ""
     return (f"the model download failed ({err.strip()[:120]}); paused for {int(left // 60) + 1} more "
-            f"min so commands don't stall — `curie doctor --retry-embedder` to try now")
+            f"min so commands don't stall — `curieosity doctor --retry-embedder` to try now")
 
 
 def clear_embed_failure() -> None:
@@ -141,10 +141,10 @@ class LLM:
         # A provider set up before vision existed gets its preset's vision model.
         self.chain = [dict(p, vision=config.PRESETS.get(p.get("name"), {}).get("vision", ""))
                       if "vision" not in p else p for p in self.chain]
-        # Swap tests: CURIE_SMALL / CURIE_LARGE put another model in that tier for this
-        # run only (config.json is untouched), e.g. CURIE_SMALL=openai/gpt-oss-120b.
+        # Swap tests: CURIEOSITY_SMALL / CURIEOSITY_LARGE put another model in that tier for this
+        # run only (config.json is untouched), e.g. CURIEOSITY_SMALL=openai/gpt-oss-120b.
         for tier in ("small", "large"):
-            m = os.environ.get(f"CURIE_{tier.upper()}")
+            m = os.environ.get(f"CURIEOSITY_{tier.upper()}")
             if m:
                 self.chain = [dict(p, **{tier: m}) for p in self.chain]
         self._saved = 0                 # how much of trace tracefile.save has written
@@ -152,6 +152,8 @@ class LLM:
         self.trace: list = []           # one dict per call, for --debug
         self._no_extras: set = set()    # (provider, model) that rejected optional params
         self._down: dict = {}           # provider name -> time it may be retried
+        self._cap: dict = {}            # (provider, model) -> most tokens one request may be
+        self._scale: dict = {}          # (provider, model) -> its token count / ours, seen in a 413
         self.on_event = None            # callback for live events (the CLI's step view)
 
     # ── chat ────────────────────────────────────────────────────────────────
@@ -175,7 +177,7 @@ class LLM:
 
     def _call(self, agent, tier, messages, *, json_mode, max_tokens, temperature, stream=None) -> str:
         if not self.chain:
-            raise NoModel("No model is set up. Run `curie setup` first.")
+            raise NoModel("No model is set up. Run `curieosity setup` first.")
         errors = []
         for p in self.chain:
             name = p.get("name", "?")
@@ -195,19 +197,37 @@ class LLM:
                    "in_tokens": _count(messages), "messages": _no_pixels(messages),
                    "max_tokens": room, "answer_budget": max_tokens,
                    "temperature": temperature, "json_mode": json_mode}
+            # A model whose whole per-minute allowance we already know (from its rate-limit
+            # headers or an earlier 413) gets a request trimmed to fit it BEFORE sending,
+            # instead of a 413 first.
+            sent = messages
+            cap = self._cap.get((name, model))
+            if cap:
+                sent = self._fit(agent, name, sent, model, room, cap, rec)
             self.emit(kind="start", agent=agent, provider=name, model=model, in_tokens=rec["in_tokens"])
             out = usage = None
-            for attempt in range(MAX_RATE_RETRIES + 1):
+            trims = 0
+            for attempt in range(MAX_RATE_RETRIES + MAX_TRIMS + 1):
                 try:
-                    out, usage = self._once(p, model, messages, json_mode, room, temperature,
+                    out, usage = self._once(p, model, sent, json_mode, room, temperature,
                                             self._streamer(stream))
                     break
                 except _Skip as e:
+                    # Bigger than the model's whole per-minute allowance (Groq's 413, or a 429
+                    # that says so): it can never be sent as is. Remember the limit, cut the
+                    # history and the notes down to fit, and send it again.
+                    if e.never_fits and e.limit and trims < MAX_TRIMS:
+                        trims += 1
+                        self._cap[(name, model)] = e.limit
+                        smaller = self._fit(agent, name, sent, model, room, e.limit, rec, asked=e.asked)
+                        if smaller is not sent:
+                            sent = smaller
+                            continue
                     # A short rate-limit wait is cheaper than failing the turn: wait it
                     # out, visibly, and try the same call again. A prompt bigger than the
                     # model's whole per-minute allowance can never fit, so never wait for that.
                     if (e.wait and e.wait <= MAX_RATE_WAIT and not e.never_fits
-                            and attempt < MAX_RATE_RETRIES):
+                            and attempt - trims < MAX_RATE_RETRIES):
                         self._wait(agent, name, e)
                         continue
                     if stream is not None:
@@ -230,7 +250,11 @@ class LLM:
                 try:
                     if stream is not None:
                         _safe(stream, None)
-                    out2, usage2 = self._once(p, model, messages, json_mode, room * 2, temperature,
+                    again = sent
+                    cap = self._cap.get((name, model))
+                    if cap:                          # twice the room may not fit the allowance
+                        again = self._fit(agent, name, sent, model, room * 2, cap, {})
+                    out2, usage2 = self._once(p, model, again, json_mode, room * 2, temperature,
                                               self._streamer(stream))
                     rec["first_try"] = {"output": out, "finish": "length", "max_tokens": room}
                     out, usage, rec["max_tokens"] = out2, usage2, room * 2
@@ -250,9 +274,41 @@ class LLM:
                       in_tokens=rec.get("billed_in") or rec["in_tokens"], out_tokens=rec["out_tokens"],
                       limits=rec.get("limits"))
             if _tok is not None and rec.get("billed_in"):
-                _tok.learn(model, messages, rec["billed_in"])
+                _tok.learn(model, sent, rec["billed_in"])
+            tpm = (rec.get("limits") or {}).get("tpm_limit")
+            if tpm:
+                self._cap[(name, model)] = tpm      # the allowance, from its own headers
             return out
         raise NoModel("Every model failed — " + "; ".join(errors[-4:]))
+
+    def _fit(self, agent, provider, messages, model, room, limit, rec, asked=0):
+        """`messages` cut down so that they plus `room` fit in `limit` tokens; the same
+        list if they already fit or cannot be cut (pictures, or the system prompt alone
+        is too big). `asked`, when the provider said how big the request was, corrects
+        our count to its own."""
+        margin = max(200, limit // 20)
+        have = _count(messages)
+        theirs = (asked - room) if asked > room else 0       # the provider's count of the input
+        if theirs and have:
+            scale = theirs / have
+            self._scale[(provider, model)] = scale           # how it counts, for next time
+        else:
+            scale = self._scale.get((provider, model)) or (_tok.ratio(model) if _tok is not None else 1.0)
+        target = int((limit - margin - room) / max(scale, 0.1))
+        if have <= target and not asked:
+            return messages
+        if asked:                                             # it said no: shrink for real
+            target = min(target, int(have * 0.85))
+        smaller = _shrink(messages, target)
+        if smaller is None:
+            return messages
+        cut = have - _count(smaller)
+        rec.update(trimmed={"from": have, "to": have - cut, "limit": limit},
+                   in_tokens=have - cut, messages=_no_pixels(smaller))
+        self.emit(kind="retry" if asked else "trim", agent=agent, provider=provider,
+                  reason=f"too big for {model}'s {limit:,} tokens/min — trimmed older chat "
+                         f"and notes by ~{cut:,} tokens")
+        return smaller
 
     # ── pictures ────────────────────────────────────────────────────────────
     def can_see(self) -> bool:
@@ -261,7 +317,7 @@ class LLM:
     def see(self, data_url: str, system: str, ask: str, max_tokens: int = 900) -> str:
         """What a vision model reads in one picture (a data: URL). Raises NoModel if none can."""
         if not self.can_see():
-            raise NoModel("No vision model is set up (`curie setup` with Gemini or Groq adds one).")
+            raise NoModel("No vision model is set up (`curieosity setup` with Gemini or Groq adds one).")
         out = self._call("vision", "vision", [
             {"role": "system", "content": system},
             {"role": "user", "content": [{"type": "text", "text": ask},
@@ -325,6 +381,8 @@ class LLM:
                     continue
                 if code == 429:
                     raise _rate_limited(e.response)
+                if code == 413:
+                    raise _too_large(e.response)
                 if code in (401, 403):
                     raise _Skip(_refused(code, e.response), cool=3600)
                 if code == 404:
@@ -462,8 +520,8 @@ class LLM:
     def _embedder(self) -> dict:
         e = self.cfg.get("embedder") or {}
         e = dict(e) if isinstance(e, dict) else {"kind": str(e)}
-        if os.environ.get("CURIE_EMBEDDER"):          # local | provider | none (tests use this)
-            e["kind"] = os.environ["CURIE_EMBEDDER"]
+        if os.environ.get("CURIEOSITY_EMBEDDER"):          # local | provider | none (tests use this)
+            e["kind"] = os.environ["CURIEOSITY_EMBEDDER"]
         return e
 
     def local_embed_status(self) -> str:
@@ -549,7 +607,7 @@ class LLM:
 
     # ── health ──────────────────────────────────────────────────────────────
     def ping(self, p: dict) -> str:
-        """'ok' or why not, for `curie doctor` and setup."""
+        """'ok' or why not, for `curieosity doctor` and setup."""
         try:
             if p.get("kind") == "ollama":
                 r = httpx.get(p["base_url"].rstrip("/") + "/api/tags", timeout=5)
@@ -565,7 +623,7 @@ class LLM:
             if key:
                 headers["Authorization"] = f"Bearer {key}"
             elif p.get("key_env"):
-                return f"no key (set {p['key_env']} or run `curie setup`)"
+                return f"no key (set {p['key_env']} or run `curieosity setup`)"
             r = httpx.get(p["base_url"].rstrip("/") + "/models", headers=headers, timeout=8)
             if r.status_code in (401, 403):
                 return _refused(r.status_code, r)
@@ -604,8 +662,10 @@ def _refused(code: int, resp) -> str:
 
 
 class _Skip(Exception):
-    def __init__(self, msg, cool=0, wait=0.0, detail="", never_fits=False):
+    def __init__(self, msg, cool=0, wait=0.0, detail="", never_fits=False, limit=0, asked=0):
         super().__init__(msg)
+        self.limit = limit            # the allowance it is too big for, in tokens (0 = unknown)
+        self.asked = asked            # how big the provider says the request was
         self.cool = cool              # seconds to leave this provider alone afterwards
         self.wait = wait              # seconds the provider asked us to wait (rate limits)
         self.detail = detail          # the provider's own explanation, shortened
@@ -616,6 +676,8 @@ class _Skip(Exception):
 # countdown), at most MAX_RATE_RETRIES times per call; longer waits fail the call.
 MAX_RATE_WAIT = 60
 MAX_RATE_RETRIES = 2
+# A request too big for a model's whole allowance is trimmed and resent at most this often.
+MAX_TRIMS = 2
 
 _GROQ_LIMIT = re.compile(r"on (tokens|requests) per (minute|day)[^:]*:\s*Limit (\d+), Used (\d+), Requested (\d+)",
                          re.I)
@@ -676,10 +738,87 @@ def _rate_limited(resp) -> "_Skip":
         unit = "tokens" if what == "tokens" else "requests"
         if what == "tokens" and asked > limit:
             return _Skip(f"too big for this model: it asks for {asked:,} {unit} but the limit is "
-                         f"{limit:,} per {per}", cool=0, never_fits=True,
+                         f"{limit:,} per {per}", cool=0, never_fits=True, limit=limit, asked=asked,
                          detail="use a model with a bigger limit, or a paid tier")
         return _Skip(f"rate limited: {unit} per {per} ({used:,} of {limit:,} used, this needs {asked:,})",
                      cool=int(wait) + 1 if wait else 30, wait=wait,
                      detail=("daily allowance — try again tomorrow, or another model" if per == "day" else ""))
     return _Skip("rate limited" + (f" (wait {wait:.0f}s)" if wait else ""),
                  cool=int(wait) + 1 if wait else 30, wait=wait, detail=msg[:160])
+
+
+_TOO_LARGE = re.compile(r"Limit (\d+)\D+?(?:Used \d+\D+?)?Requested (\d+)", re.I)
+
+
+def _too_large(resp) -> "_Skip":
+    """A 413: the request is bigger than the model allows at once (on Groq's free tier,
+    bigger than the whole tokens-per-minute allowance). Never worth waiting for."""
+    said = _provider_says(resp)
+    m = _TOO_LARGE.search(said)
+    limit, asked = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    if limit:
+        return _Skip(f"too big for this model: it asks for {asked:,} tokens but the limit is "
+                     f"{limit:,} per minute", never_fits=True, limit=limit, asked=asked,
+                     detail="use a model with a bigger limit, or a paid tier")
+    return _Skip("request too large (413)", never_fits=True, detail=said[:160])
+
+
+_TRIMMED = "\n[… cut here to fit the model's limit …]\n"
+
+
+def _shrink(messages: list, target: int):
+    """`messages` made to count at most `target` tokens, or None if they can't be.
+
+    What goes, in order: the oldest earlier turns (never the system prompt or the
+    message being answered), then the longest remaining text, cut from inside a
+    triple-quoted block when it has one (the study material) so that what comes
+    after it, the student's own message, survives whole."""
+    if any(isinstance(m.get("content"), list) for m in messages):
+        return None                                     # pictures: leave those alone
+    msgs = [dict(m) for m in messages]
+    if _count(msgs) <= target:
+        return msgs
+    # 1. Earlier turns, oldest first, but keep the last exchange if at all possible.
+    while _count(msgs) > target:
+        middle = [i for i, m in enumerate(msgs[:-1]) if m.get("role") != "system"]
+        if len(middle) <= 2:
+            break
+        del msgs[middle[0]]
+    # 2. Then the longest text, a little at a time, until it fits.
+    for _ in range(40):
+        over = _count(msgs) - target
+        if over <= 0:
+            return msgs
+        cands = [i for i, m in enumerate(msgs) if m.get("role") != "system"]
+        if not cands:
+            return None
+        i = max(cands, key=lambda j: len(str(msgs[j].get("content") or "")))
+        text = str(msgs[i].get("content") or "")
+        cpt = _tok.chars_per_token(text) if _tok is not None else 4.0
+        cut = int((over + 40) * cpt * 1.1)
+        if len(text) - cut < 600:
+            if len(cands) > 1:                          # drop the oldest earlier turn whole instead
+                del msgs[cands[0]]
+                continue
+            return None                                 # nothing left worth sending
+        msgs[i]["content"] = _cut(text, cut)
+    return msgs if _count(msgs) <= target else None
+
+
+def _cut(text: str, n: int) -> str:
+    """`text` without about `n` characters: from the end of its triple-quoted block
+    (the notes) if it has one, else from the middle."""
+    a = text.find('"""')
+    b = text.rfind('"""')
+    if 0 <= a < b and b - a - 3 > n + 200:
+        body = text[a + 3:b]
+        body = body.replace(_TRIMMED, "")
+        keep = body[:max(0, len(body) - n)]
+        nl = keep.rfind("\n\n")
+        if nl > len(keep) * 0.7:                          # end at a passage break
+            keep = keep[:nl]
+        return text[:a + 3] + keep + _TRIMMED + text[b:]
+    keep = max(0, len(text) - n)
+    head = text[:keep * 2 // 3]
+    tail = text[len(text) - (keep - len(head)):] if keep > len(head) else ""
+    return head + _TRIMMED + tail

@@ -1,6 +1,6 @@
-# Curie CLI
+# Curieosity CLI
 
-Curie, the study tutor, in your terminal. It reads your notes, answers from them (and says when they don't cover something), checks its own answers, remembers what you get wrong, and plans your revision around it. Your notes, your API keys, everything stored on your machine. No account.
+Curieosity, the study tutor, in your terminal. It reads your notes, answers from them (and says when they don't cover something), checks its own answers, remembers what you get wrong, and plans your revision around it. Your notes, your API keys, everything stored on your machine. No account.
 
 ## Install
 
@@ -8,36 +8,48 @@ Curie, the study tutor, in your terminal. It reads your notes, answers from them
 curl -fsSL https://raw.githubusercontent.com/IshanRy/curie-cli/main/install.sh | bash
 ```
 
-That installs [uv](https://docs.astral.sh/uv) if you don't have it, which brings its own Python, so it doesn't matter what's on your machine. Then it installs Curie, with the local embedder, as a `curie` command. Read [`install.sh`](install.sh) first if you like; it's short. Run it again to update. `uv tool uninstall curie-cli` removes it (your notes in `~/Curie` stay).
+That installs [uv](https://docs.astral.sh/uv) if you don't have it, which brings its own Python, so it doesn't matter what's on your machine. Then it installs Curieosity, with the local embedder, as a `curieosity` command. Read [`install.sh`](install.sh) first if you like; it's short. Run it again to update. `uv tool uninstall curieosity-cli` removes it (your notes in `~/Curieosity` stay).
+
+While the repository is private, that `curl` line answers 404 (GitHub only serves raw files of a
+public repo without a login). Install from a clone instead, which uses your own git login:
+
+```bash
+git clone https://github.com/IshanRy/curie-cli ~/curieosity-src
+cd ~/curieosity-src && CURIEOSITY_REPO="file://$HOME/curieosity-src" bash install.sh
+```
+
+To update: `cd ~/curieosity-src && git pull`, then run the same `bash install.sh` line again.
 
 Already have uv or pipx?
 
 ```bash
-uv tool install --python 3.12 "curie-cli[embed] @ git+https://github.com/IshanRy/curie-cli"
-pipx install "curie-cli[embed] @ git+https://github.com/IshanRy/curie-cli"
+uv tool install --python 3.12 "curieosity-cli[embed] @ git+https://github.com/IshanRy/curie-cli"
+pipx install "curieosity-cli[embed] @ git+https://github.com/IshanRy/curie-cli"
 ```
 
 Working on the code:
 
 ```bash
 git clone https://github.com/IshanRy/curie-cli && cd curie-cli
-uv tool install --editable --python 3.12 ".[embed]"   # `curie` now runs your working copy
+uv tool install --editable --python 3.12 ".[embed]"   # `curieosity` now runs your working copy
 # or without uv:  python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[embed]"
 ```
 
 Then:
 
 ```bash
-export GROQ_API_KEY=...               # or GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY
-curie setup --provider groq
-curie new "Chem paper 2"              # makes ~/Curie/Chem paper 2/ and opens it in Finder
-#   ...drop your notes into that folder (pdf, docx, pptx, txt, md, html)...
-curie chat
+curieosity setup     # pick a provider with the arrow keys, paste your key (checked on the spot),
+                     # and name your first notebook; a folder opens for you to drop notes into
+curieosity           # the home screen; or `curieosity chat` to go straight to asking
 ```
 
-## The easy way: just type `curie`
+Run `curieosity setup` again any time to switch provider, add a backup, change a key or turn on
+web search. For scripts: `curieosity setup --provider groq --key …` (or set `GROQ_API_KEY`) skips
+the questions.
 
-`curie` on its own opens a home screen you drive with the arrow keys (or 1–9 to jump,
+## The easy way: just type `curieosity`
+
+`curieosity` on its own opens a home screen you drive with the arrow keys (or 1–9 to jump,
 q to go back). First time, it walks you through setup. After that it shows your
 notebook, open gaps and what's left of today's plan, and a ★ suggestion at the top:
 the one thing worth doing now (add notes, today's plan block, your strongest gap, the
@@ -48,46 +60,49 @@ hidden behind it.
 - **Study plan**: pick a block of today's plan to start it (a lesson in chat, a quiz,
   flashcards), then tick it off.
 - **Gaps**: pick one to re-learn it or close it.
-- **In chat**: just type, including "quiz me on bonding" or "make flashcards". A `/`
-  on its own lists every command; Tab completes them; `/exit` goes back home.
+- **In chat**: just type, including "quiz me on bonding" or "make flashcards". Type `/` and
+  every command opens under the prompt; keep typing to narrow it down (fuzzy: `/fc` finds
+  `/flashcards`, `/mist` finds the ones about mistakes). ↑↓ choose, Tab fills it in, Enter
+  runs it, Esc hides the list. `/add`, `/open`, `/create`, `/doctor` and `/setup` work from
+  chat too, so you rarely need to leave it. `/exit` goes back home.
 
-`CURIE_PLAIN=1` swaps the arrow menus for numbered lists (for screen readers or odd terminals).
+`CURIEOSITY_PLAIN=1` swaps the arrow menus for numbered lists (for screen readers or odd terminals).
 
 ## The look
 
 - **First run, once ever:** a supernova becomes a planet, the camera dives to the ground, a seed is
   planted and the sapling walks over to where the Cu²⁺ tile builds itself. Any key skips it.
-- **First `curie` of each day:** the tile decays in over a cloud chamber, a cherry tree grows and
+- **First `curieosity` of each day:** the tile decays in over a cloud chamber, a cherry tree grows and
   blossoms, a pixel hits it, and the tree collapses into the menu. Leftover particles build today's
   8-bit object under the tile (flask, bulb, Saturn, book, apple). Keys work from the first frame.
-- **Answers stream in** as they're written, in a blue gutter. While Curie works, one line shows its
+- **Answers stream in** as they're written, in a blue gutter. While Curieosity works, one line shows its
   real steps (route ── find ── write ── check ── remember) and the model and tokens of the current one.
 - **The red pen:** when the reviewer finds a problem and the tutor fixes it, a pen crosses out the
   wrong words and writes the fix in pink. The crossings-out stay in scrollback.
-- **Colours:** blue is Curie, pink is you (gaps, wrong answers, fixes), red is only for real failures.
-  Light or dark is detected from the terminal; `CURIE_THEME=light|dark` overrides it.
-- **No motion:** `CURIE_STILL=1` keeps the colour and drops the motion. Piped output, `NO_COLOR`,
+- **Colours:** blue is Curieosity, pink is you (gaps, wrong answers, fixes), red is only for real failures.
+  Light or dark is detected from the terminal; `CURIEOSITY_THEME=light|dark` overrides it.
+- **No motion:** `CURIEOSITY_STILL=1` keeps the colour and drops the motion. Piped output, `NO_COLOR`,
   `TERM=dumb` and `CI` get plain text.
-- `curie look [first|daily|chat|add|gaps]` replays any of it without a model.
+- `curieosity look [first|daily|chat|add|gaps]` replays any of it without a model.
 
 ## Notebooks
 
-Like sessions in the web app. Each notebook is a folder in `~/Curie` (or `$CURIE_NOTEBOOKS`):
+Like sessions in the web app. Each notebook is a folder in `~/Curieosity` (or `$CURIEOSITY_NOTEBOOKS`):
 
 ```
-~/Curie/Chem paper 2/             your files: drop them in with Finder, or `curie add <file>`
-~/Curie/Chem paper 2/generated/   what Curie makes: every quiz, saved as Markdown
+~/Curieosity/Chem paper 2/             your files: drop them in with Finder, or `curieosity add <file>`
+~/Curieosity/Chem paper 2/generated/   what Curieosity makes: every quiz, saved as Markdown
 ```
 
-Curie reads the open notebook's folder before every command, and before every message in `chat`, so you can add, change or delete files whenever you like and it keeps up. Unchanged files are skipped, and a file it has already read in another notebook is linked instead of being read again. Searching, chatting and quizzes only use the open notebook's files. Your gaps are shared by all notebooks, because they're about you.
+Curieosity reads the open notebook's folder before every command, and before every message in `chat`, so you can add, change or delete files whenever you like and it keeps up. Unchanged files are skipped, and a file it has already read in another notebook is linked instead of being read again. Searching, chatting and quizzes only use the open notebook's files. Your gaps are shared by all notebooks, because they're about you.
 
-With no notebook yet, the first command that needs one makes one for you, named after today's date. Folders you make by hand inside `~/Curie` count as notebooks too.
+With no notebook yet, the first command that needs one makes one for you, named after today's date. Folders you make by hand inside `~/Curieosity` count as notebooks too.
 
-Delete a notebook's folder and Curie forgets it too: its passages, chats, quizzes and plan are deleted from `~/.curie/curie.db` (and the file is compacted, so the text doesn't linger in it). Your gaps stay, since they're about you. A notebook on a drive that's simply unplugged is left alone.
+Delete a notebook's folder and Curieosity forgets it too: its passages, chats, quizzes and plan are deleted from `~/.curieosity/curieosity.db` (and the file is compacted, so the text doesn't linger in it). Your gaps stay, since they're about you. A notebook on a drive that's simply unplugged is left alone.
 
 ## Pictures: scans, photos, diagrams
 
-Notes aren't only text, so Curie reads the pictures in them too:
+Notes aren't only text, so Curieosity reads the pictures in them too:
 
 - **Scanned pages and photos of notes** (a PDF page with no text layer, or a .png/.jpg/.webp
   dropped in the folder): Apple's own text recognition reads them, on your Mac, offline (`ocrmac`).
@@ -98,68 +113,68 @@ Notes aren't only text, so Curie reads the pictures in them too:
   search, the tutor and quizzes can use it.
 
 The vision model is your provider's own: Groq's (`qwen/qwen3.6-27b`) or Gemini's. Change it with
-`curie setup --provider groq --vision <model>`. Logos, headers and anything repeated on several pages
+`curieosity setup --provider groq --vision <model>`. Logos, headers and anything repeated on several pages
 are skipped, as are pictures too small to be a diagram. Each picture is described once, ever (cached by
 its bytes), and if a rate limit gets in the way the text goes in now and the pictures are read on a
-later run. `curie doctor` shows what's on. Set `"read_images": false` in `~/.curie/config.json` to
+later run. `curieosity doctor` shows what's on. Set `"read_images": false` in `~/.curieosity/config.json` to
 turn it off. The figures go to your provider like everything else you ask; the OCR doesn't leave the Mac.
 
 ## Studying: plans, the diagnostic, flashcards, gaps
 
 These are the web app's study features, working on the open notebook.
 
-**Study plan.** `curie plan` reads what the notebook's notes teach (one small-model call, cached until the files change), weighs each topic by how you've done on it in quizzes, and lays out a schedule. Weak topics get more time, come first, and come back for review. With no quiz history yet every topic gets an equal share. The scheduling itself is plain arithmetic in `backend/study_plan.py`, the same planner the web app uses. One optional small-model call adds a one-line "do this" note per topic and an opening lesson.
+**Study plan.** `curieosity plan` reads what the notebook's notes teach (one small-model call, cached until the files change), weighs each topic by how you've done on it in quizzes, and lays out a schedule. Weak topics get more time, come first, and come back for review. With no quiz history yet every topic gets an equal share. The scheduling itself is plain arithmetic in `backend/study_plan.py`, the same planner the web app uses. One optional small-model call adds a one-line "do this" note per topic and an opening lesson.
 
 ```bash
-curie plan                          # show it (builds one the first time)
-curie plan new --days 21 --minutes 45
-curie plan new --exam 2027-05-20    # squeeze it into the days left; last day is a mock (needs the diagnostic)
-curie plan today                    # what's on today, plus anything overdue, and the command for each
-curie plan done 1                   # tick a block off (or: done all)
-curie plan drop "Active transport"  # take a topic out for good
+curieosity plan                          # show it (builds one the first time)
+curieosity plan new --days 21 --minutes 45
+curieosity plan new --exam 2027-05-20    # squeeze it into the days left; last day is a mock (needs the diagnostic)
+curieosity plan today                    # what's on today, plus anything overdue, and the command for each
+curieosity plan done 1                   # tick a block off (or: done all)
+curieosity plan drop "Active transport"  # take a topic out for good
 ```
 
 It's saved in the notebook as `generated/Study plan.md`, with ticks for what's done.
 
-**Diagnostic.** `curie diagnostic` asks one question on each topic the notes teach, then rebuilds the plan around the results. An exam plan needs this first, as on the web app.
+**Diagnostic.** `curieosity diagnostic` asks one question on each topic the notes teach, then rebuilds the plan around the results. An exam plan needs this first, as on the web app.
 
-**Flashcards.** `curie flashcards [topic] [-n 10]` writes cards from your notes and runs through them: Enter flips, `y`/`n` for whether you knew it, and the ones you didn't come round once more. They're saved as Markdown and as a `.tsv` you can import into Anki.
+**Flashcards.** `curieosity flashcards [topic] [-n 10]` writes cards from your notes and runs through them: Enter flips, `y`/`n` for whether you knew it, and the ones you didn't come round once more. They're saved as Markdown and as a `.tsv` you can import into Anki.
 
-**Gaps.** A wrong quiz answer is no longer filed as "Picked X for: …". The small model names the belief behind it and how it led you there. A gap is stored as the general wrong idea, not the example it came up in, and matched against every gap on file by meaning and by wording; close calls go to the small model ("is this the same wrong principle?"). So "the car needs a forward force" and "the spaceship will stop" are one gap counted twice. A gap you'd closed that comes back is re-opened. A right answer only counts toward closing a gap once the small model confirms it's really about that gap. `curie gaps` shows each one's **hold**: full until you first get it right, then fading by half every half-life (1 day, doubling with each right answer).
+**Gaps.** A wrong quiz answer is no longer filed as "Picked X for: …". The small model names the belief behind it and how it led you there. A gap is stored as the general wrong idea, not the example it came up in, and matched against every gap on file by meaning and by wording; close calls go to the small model ("is this the same wrong principle?"). So "the car needs a forward force" and "the spaceship will stop" are one gap counted twice. A gap you'd closed that comes back is re-opened. A right answer only counts toward closing a gap once the small model confirms it's really about that gap. `curieosity gaps` shows each one's **hold**: full until you first get it right, then fading by half every half-life (1 day, doubling with each right answer).
 
-**Your notes can be wrong.** They're where misconceptions live, so Curie doesn't treat them as gospel. When an answer touches a wrong passage, the reviewer says so ("your notes may be wrong here") and files it as a gap; the answer isn't bent to match the notes. `curie check [topic]` (or asking "do my notes disagree?" in chat) reads the notebook on purpose for wrong facts and files that contradict each other.
+**Your notes can be wrong.** They're where misconceptions live, so Curieosity doesn't treat them as gospel. When an answer touches a wrong passage, the reviewer says so ("your notes may be wrong here") and files it as a gap; the answer isn't bent to match the notes. `curieosity check [topic]` (or asking "do my notes disagree?" in chat) reads the notebook on purpose for wrong facts and files that contradict each other.
 
-**Quizzing your gaps.** `curie quiz --gaps` (or "quiz me on what I get wrong") writes one question per open gap, strongest first, with the correction on record as the right answer, even where a passage disagrees. Getting it right counts toward closing that gap; wrong counts it again. Ordinary quizzes see the questions already asked in the notebook and draw a different mix of passages each time, so they don't repeat themselves.
+**Quizzing your gaps.** `curieosity quiz --gaps` (or "quiz me on what I get wrong") writes one question per open gap, strongest first, with the correction on record as the right answer, even where a passage disagrees. Getting it right counts toward closing that gap; wrong counts it again. Ordinary quizzes see the questions already asked in the notebook and draw a different mix of passages each time, so they don't repeat themselves.
 
-**Re-teaching.** `curie fix [id]` takes a gap (your strongest, if you don't say) and teaches it in one style: the full mechanism, an analogy, or the simplest version. Then it checks you with a question built only from that explanation. Get it wrong and it switches style, never repeating one that failed. After three it stops and asks where it's losing you. Set `"explain_style": "analogy" | "technical" | "simple"` in `~/.curie/config.json` to choose where it starts.
+**Re-teaching.** `curieosity fix [id]` takes a gap (your strongest, if you don't say) and teaches it in one style: the full mechanism, an analogy, or the simplest version. Then it checks you with a question built only from that explanation. Get it wrong and it switches style, never repeating one that failed. After three it stops and asks where it's losing you. Set `"explain_style": "analogy" | "technical" | "simple"` in `~/.curieosity/config.json` to choose where it starts.
 
-**Review and next.** `curie review` groups today's mistakes into the few things behind them, with a fix for each, saved as `generated/Review <date>.md` (`--days 7` for the week). `curie next` says what to do now: today's plan block, your strongest gap, or the diagnostic.
+**Review and next.** `curieosity review` groups today's mistakes into the few things behind them, with a fix for each, saved as `generated/Review <date>.md` (`--days 7` for the week). `curieosity next` says what to do now: today's plan block, your strongest gap, or the diagnostic.
 
 All of these also work inside `chat` as `/plan`, `/diagnostic`, `/flashcards`, `/fix`, `/review` and `/next`, with the same options.
 
 ## Search by meaning: the local embedder
 
-Curie turns each passage into a vector on your machine with [fastembed](https://github.com/qdrant/fastembed) running BGE-small (`BAAI/bge-small-en-v1.5`, about 67 MB, downloaded once into `~/.curie/models`). It uses ONNX, so no PyTorch and no Ollama, and runs natively on Apple Silicon. Nothing about your notes leaves the computer for this.
+Curieosity turns each passage into a vector on your machine with [fastembed](https://github.com/qdrant/fastembed) running BGE-small (`BAAI/bge-small-en-v1.5`, about 67 MB, downloaded once into `~/.curieosity/models`). It uses ONNX, so no PyTorch and no Ollama, and runs natively on Apple Silicon. Nothing about your notes leaves the computer for this.
 
-Without fastembed installed, Curie uses your provider's embeddings if it has them, or keyword search alone. To choose explicitly, set `"embedder": {"kind": "local" | "provider" | "none"}` in `~/.curie/config.json`. Passages embedded before you switch are re-embedded the next time their notebook is opened.
+Without fastembed installed, Curieosity uses your provider's embeddings if it has them, or keyword search alone. To choose explicitly, set `"embedder": {"kind": "local" | "provider" | "none"}` in `~/.curieosity/config.json`. Passages embedded before you switch are re-embedded the next time their notebook is opened.
 
 ## Your own keys
 
 ```bash
 export GROQ_API_KEY=...        # or GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY
-curie setup --provider groq
-curie setup --provider gemini --add   # a second provider, tried if the first fails
+curieosity setup --provider groq
+curieosity setup --provider gemini --add   # a second provider, tried if the first fails
 ```
 
-Keys set in the environment are never written to disk. A key typed into `setup` is stored in `~/.curie/config.json`, which only your user can read.
+Keys set in the environment are never written to disk. A key typed into `setup` is stored in `~/.curieosity/config.json`, which only your user can read.
 
 ## Local models instead (Ollama)
 
 ```bash
 ollama pull gpt-oss:20b        # the tutor and quizzes (~14 GB; needs ~16 GB of RAM or VRAM)
 ollama pull qwen3:4b           # routing and checking
-curie setup          # choose 1, then ollama
-curie doctor         # checks every model is pulled, and the context window
+curieosity setup          # choose 1, then ollama
+curieosity doctor         # checks every model is pulled, and the context window
 ```
 
 The tutor's instructions alone are about 5,000 tokens, and small models follow long instructions badly, so expect noticeably worse replies than from a provider's large model.
@@ -184,7 +199,7 @@ Pages you add from the web are saved into the open notebook as Markdown files, l
 | `open "name"` | Switch notebook (the start of its name is enough) |
 | `folder` | Show the open notebook's folder in Finder |
 | `add <files/folders>` | Copy files into the open notebook |
-| `sources` | What's in the open notebook, and what Curie couldn't read |
+| `sources` | What's in the open notebook, and what Curieosity couldn't read |
 | `search "q"` | See which passages a question would use |
 | `ask "q"` | One question, one checked answer |
 | `chat` | A conversation. Inside it: `/quiz [topic]`, `/gaps`, `/web q`, `/sources`, `/new`, `/debug`, `/exit` |
@@ -216,12 +231,12 @@ Rate limits: a wait of up to a minute is sat out with a countdown and the call r
 
 `--quiet` hides the steps; in `chat`, `/steps` toggles them. `--debug` adds the full trace afterwards.
 
-Curie's own data is in `~/.curie/` (or `$CURIE_HOME`). The code is in `backend/curie_core/`; see its `__init__.py` for the map.
+Curieosity's own data is in `~/.curieosity/` (or `$CURIEOSITY_HOME`). The code is in `backend/curieosity_core/`; see its `__init__.py` for the map.
 
 ## Tests
 
 ```bash
-python backend/test_curie_core.py
+python backend/test_curieosity_core.py
 ```
 
-Runs everything against a fake model on your machine: no key, no network, never touches your real `~/Curie` or `~/.curie`. It checks the plumbing (that every command works and stores what it should). It can't tell you whether a prompt got *better*: for that, try the same few questions before and after the change.
+Runs everything against a fake model on your machine: no key, no network, never touches your real `~/Curieosity` or `~/.curieosity`. It checks the plumbing (that every command works and stores what it should). It can't tell you whether a prompt got *better*: for that, try the same few questions before and after the change.

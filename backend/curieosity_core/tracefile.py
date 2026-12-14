@@ -1,6 +1,6 @@
 """Every model call and every pipeline step, saved to a file so a bad answer can be traced.
 
-Each `curie ask`, chat turn, quiz, plan… writes one JSON file to ~/.curie/traces/:
+Each `curieosity ask`, chat turn, quiz, plan… writes one JSON file to ~/.curieosity/traces/:
 
   calls     every model call: agent, model, the exact messages sent, the exact
             output, max_tokens, why it stopped (finish), token usage, errors
@@ -8,8 +8,8 @@ Each `curie ask`, chat turn, quiz, plan… writes one JSON file to ~/.curie/trac
             passage retrieved (with why and score), the gaps given, the tutor's
             own answer, the reviewer's verdict, and where the turn ended
 
-`curie trace` reads them back with the suspicious things flagged. Nothing leaves
-your machine; set CURIE_TRACE=0 to stop writing them. The newest KEEP are kept.
+`curieosity trace` reads them back with the suspicious things flagged. Nothing leaves
+your machine; set CURIEOSITY_TRACE=0 to stop writing them. The newest KEEP are kept.
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def folder() -> str:
 
 
 def enabled() -> bool:
-    return os.environ.get("CURIE_TRACE", "1") not in ("0", "false", "off", "no")
+    return os.environ.get("CURIEOSITY_TRACE", "1") not in ("0", "false", "off", "no")
 
 
 def save(llm, label: str, **extra) -> str:
@@ -48,7 +48,7 @@ def save(llm, label: str, **extra) -> str:
     body = {"label": label, "at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "models": {p.get("name"): {"small": p.get("small"), "large": p.get("large")}
                        for p in getattr(llm, "chain", [])},
-            "knobs": {k: v for k, v in os.environ.items() if k.startswith("CURIE_")},
+            "knobs": {k: v for k, v in os.environ.items() if k.startswith("CURIEOSITY_")},
             **extra, "calls": calls}
     try:
         with open(path, "w", encoding="utf-8") as f:
@@ -77,9 +77,9 @@ def load(which="1") -> tuple:
         if not files:
             raise FileNotFoundError(
                 "No traces yet. Tracing only started with this update, so older runs weren't "
-                "recorded. Ask something first (e.g. curie ask \"what is half-life?\"), then run curie trace.")
+                "recorded. Ask something first (e.g. curieosity ask \"what is half-life?\"), then run curieosity trace.")
         if i < 1 or i > len(files):
-            raise FileNotFoundError("no such trace — run something first, or see `curie trace list`")
+            raise FileNotFoundError("no such trace — run something first, or see `curieosity trace list`")
         path = files[i - 1]
     with open(path, encoding="utf-8") as f:
         return path, json.load(f)
@@ -127,7 +127,7 @@ def pipeline_flags(pl: dict) -> list:
         if not ps:
             f.append("SEARCH found nothing — the tutor wrote with no notes")
         elif not any("meaning" in (p.get("why") or "") for p in ps):
-            f.append("SEARCH by meaning was OFF — keywords only (is fastembed installed? `curie doctor`)")
+            f.append("SEARCH by meaning was OFF — keywords only (is fastembed installed? `curieosity doctor`)")
         elif not any("keywords" in (p.get("why") or "") and "meaning" in (p.get("why") or "") for p in ps):
             f.append("no passage was found by BOTH keywords and meaning — retrieval may be off-topic")
         weak = [p for p in ps or [] if "keywords" not in (p.get("why") or "")
@@ -192,7 +192,7 @@ def render(data: dict, full: bool = False, only_call=None, pr=print, red=str, di
             pr(f"  revised   " + _short(pl["revised_answer"], 220 if not full else 8000))
         if data.get("answer") is not None:
             pr(f"  SHOWN     " + _short(data.get("answer"), 220 if not full else 8000))
-    pr(bold("\nmodel calls") + dim("   (curie trace --call N shows one in full)"))
+    pr(bold("\nmodel calls") + dim("   (curieosity trace --call N shows one in full)"))
     for i, c in enumerate(calls, 1):
         line = (f"  {i:>2}. {c.get('agent', '?'):<12} {c.get('model', '?'):<26} "
                 f"{c.get('in_tokens', 0)}→{c.get('out_tokens') or 0} tok  max {c.get('max_tokens')}  "

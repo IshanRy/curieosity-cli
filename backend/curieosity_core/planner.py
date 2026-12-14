@@ -7,7 +7,7 @@
                 one small-model call, cached until the notebook's files change.
   2. EVIDENCE   how well you know each topic: every quiz answer you've given in
                 this notebook, each question tagged with the topic it tested.
-                `curie diagnostic` exists to gather this fast — one question per topic.
+                `curieosity diagnostic` exists to gather this fast — one question per topic.
   3. PLAN       study_plan.build: pure arithmetic, no model. Weak topics get more time,
                 come first and come back for review; with no evidence every topic gets
                 an equal share. An exam date (--exam) squeezes it into the days left and
@@ -18,7 +18,7 @@
                 tutor's opening line (study_plan.annotate / kickoff). The plan is
                 complete without them.
 
-The plan lives in curie.db (table `plans`) and is also written to the notebook as
+The plan lives in curieosity.db (table `plans`) and is also written to the notebook as
 generated/Study plan.md. Progress is the list of blocks you've marked done.
 """
 from __future__ import annotations
@@ -41,37 +41,37 @@ class PlanError(Exception):
     pass
 
 
-def _ask(curie):
+def _ask(curieosity):
     """study_plan.py's model callback shape -> our LLM (small tier, JSON)."""
     def groq_json(task, messages, temperature=0.2, max_tokens=600, response_format=None, **_):
-        return curie.llm.json(task, "small", messages, max_tokens=max_tokens, temperature=temperature)
+        return curieosity.llm.json(task, "small", messages, max_tokens=max_tokens, temperature=temperature)
     return groq_json
 
 
 # ── 1. topics ────────────────────────────────────────────────────────────────
-def _notebook_passages(curie, nb) -> list:
-    sids = [f["source_id"] for f in curie.store.notebook_files(nb["id"]) if f["source_id"]]
+def _notebook_passages(curieosity, nb) -> list:
+    sids = [f["source_id"] for f in curieosity.store.notebook_files(nb["id"]) if f["source_id"]]
     if not sids:
         return []
     q = ",".join("?" * len(sids))
-    return curie.store._all(f"SELECT c.id, c.text, s.sha FROM chunks c JOIN sources s ON s.id = c.source_id "
+    return curieosity.store._all(f"SELECT c.id, c.text, s.sha FROM chunks c JOIN sources s ON s.id = c.source_id "
                             f"WHERE c.source_id IN ({q}) ORDER BY c.source_id, c.id", tuple(sids))
 
 
-def syllabus(curie, nb, limit: int = 14, fresh: bool = False) -> list:
+def syllabus(curieosity, nb, limit: int = 14, fresh: bool = False) -> list:
     """The topics this notebook's notes actually teach, in the order they teach them."""
-    rows = _notebook_passages(curie, nb)
+    rows = _notebook_passages(curieosity, nb)
     if not rows:
         return []
     key = "syllabus:" + hashlib.sha256(
         ("|".join(sorted({r["sha"] for r in rows})) + f"|{limit}").encode()).hexdigest()
     if not fresh:
-        hit = curie.store.cache_get(key)
+        hit = curieosity.store.cache_get(key)
         if isinstance(hit, list) and hit:
             return hit
     step = max(1, len(rows) // 30)                      # evenly through every file, not the first 30
     text = "\n\n".join(r["text"][:700] for r in rows[::step][:30])
-    v = curie.llm.json("syllabus", "small", [
+    v = curieosity.llm.json("syllabus", "small", [
         {"role": "system", "content": prompts.get("_SYLLABUS_SYSTEM").format(limit=limit)},
         {"role": "user", "content": f'Excerpts from their material:\n"""\n{text[:9000]}\n"""'}],
         max_tokens=60 * limit + 200, temperature=0.2)
@@ -87,7 +87,7 @@ def syllabus(curie, nb, limit: int = 14, fresh: bool = False) -> list:
         seen.append(words)
         out.append(label)
     if out:
-        curie.store.cache_put(key, out)
+        curieosity.store.cache_put(key, out)
     return out
 
 
@@ -104,10 +104,10 @@ def _match(label: str, topics: list) -> str:
 
 
 # ── 2. evidence ──────────────────────────────────────────────────────────────
-def evidence(curie, nb, topics: list) -> dict:
+def evidence(curieosity, nb, topics: list) -> dict:
     """{topic: {"mastery": %, "answered": n}} from every quiz answer in this notebook."""
     tally: dict = {}
-    for q, attempts in curie.store.quizzes_for(nb["id"]):
+    for q, attempts in curieosity.store.quizzes_for(nb["id"]):
         try:
             items = {it["id"]: it for it in json.loads(q["items"] or "[]")}
         except (TypeError, ValueError):
@@ -125,9 +125,9 @@ def evidence(curie, nb, topics: list) -> dict:
 
 
 # ── the diagnostic: one question per topic ───────────────────────────────────
-def diagnostic(curie, nb, per_topic: int = 1, max_topics: int = 10) -> dict:
+def diagnostic(curieosity, nb, per_topic: int = 1, max_topics: int = 10) -> dict:
     """-> {items, topics}. Each item carries the topic it tests."""
-    topics = syllabus(curie, nb)[:max_topics]
+    topics = syllabus(curieosity, nb)[:max_topics]
     if not topics:
         raise PlanError("This notebook has no notes to test you on yet — drop some files in first.")
     items: list = []
@@ -135,14 +135,14 @@ def diagnostic(curie, nb, per_topic: int = 1, max_topics: int = 10) -> dict:
         group = topics[i:i + 5]
         passages, seen = [], set()
         for t in group:
-            for p in retrieve.search(curie.store, curie.llm, t, k=2):
+            for p in retrieve.search(curieosity.store, curieosity.llm, t, k=2):
                 if p["id"] not in seen:
                     seen.add(p["id"])
                     passages.append(p)
         material = retrieve.as_material(passages)
         n = len(group) * per_topic
         listing = "\n".join(f"{k + 1}. {t}" for k, t in enumerate(group))
-        raw = curie.llm.json("quiz", "large", [
+        raw = curieosity.llm.json("quiz", "large", [
             {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT")},
             {"role": "user", "content":
                 f"This is a diagnostic: write {n} multiple-choice questions at medium difficulty, "
@@ -168,17 +168,17 @@ def diagnostic(curie, nb, per_topic: int = 1, max_topics: int = 10) -> dict:
 
 
 # ── 3 + 4. the plan ──────────────────────────────────────────────────────────
-def build(curie, nb, *, exam=None, days=14, minutes=60, notes=True) -> dict:
+def build(curieosity, nb, *, exam=None, days=14, minutes=60, notes=True) -> dict:
     """Build (or rebuild) this notebook's plan from its topics and your evidence."""
-    old = curie.store.plan(nb["id"])
+    old = curieosity.store.plan(nb["id"])
     excluded = json.loads(old["excluded"]) if old else []
-    topics = [t for t in syllabus(curie, nb) if t.lower() not in {x.lower() for x in excluded}]
+    topics = [t for t in syllabus(curieosity, nb) if t.lower() not in {x.lower() for x in excluded}]
     if not topics:
         raise PlanError("This notebook has no notes to plan from yet — drop some files in first.")
-    ev = evidence(curie, nb, topics)
+    ev = evidence(curieosity, nb, topics)
     if exam and not ev:
         raise PlanError("An exam plan is built from what you actually know, so take the diagnostic "
-                        "first: curie diagnostic")
+                        "first: curieosity diagnostic")
     rows = [{"topic": t, "mastery": ev[t]["mastery"] if t in ev else None} for t in topics]
     source = "diagnostic" if ev else "even"
     if ev:   # topics with no evidence yet sit in the middle rather than being skipped
@@ -190,27 +190,27 @@ def build(curie, nb, *, exam=None, days=14, minutes=60, notes=True) -> dict:
     for t in plan["topics"]:
         t["answered"] = ev.get(t["topic"], {}).get("answered", 0)
     if notes:
-        material = "\n\n".join(r["text"][:500] for r in _notebook_passages(curie, nb)[:8])
+        material = "\n\n".join(r["text"][:500] for r in _notebook_passages(curieosity, nb)[:8])
         try:
-            sp.annotate(plan, material, _ask(curie))
+            sp.annotate(plan, material, _ask(curieosity))
         except Exception:  # noqa: BLE001 — notes are optional
             pass
         try:
-            plan["kickoff"] = sp.kickoff(plan, _ask(curie))
+            plan["kickoff"] = sp.kickoff(plan, _ask(curieosity))
         except Exception:  # noqa: BLE001
             plan["kickoff"] = sp.kickoff(plan, None)
     # Progress carries across a rebuild for blocks that still exist.
     done = json.loads(old["done"]) if old else []
     keys = {block_key(d, b) for d in plan["schedule"] for b in d["blocks"]}
     done = [k for k in done if k in keys]
-    curie.store.save_plan(nb["id"], plan, done=done, excluded=excluded)
+    curieosity.store.save_plan(nb["id"], plan, done=done, excluded=excluded)
     write_markdown(nb, plan, done)
     return plan
 
 
-def current(curie, nb):
+def current(curieosity, nb):
     """-> (plan, done list, plan row) or (None, [], None)."""
-    row = curie.store.plan(nb["id"])
+    row = curieosity.store.plan(nb["id"])
     if not row:
         return None, [], None
     return json.loads(row["payload"]), json.loads(row["done"]), row
@@ -237,17 +237,17 @@ def overdue(plan: dict, done: list, on: date = None) -> list:
             for b in day["blocks"] if block_key(day, b) not in done]
 
 
-def exclude(curie, nb, topic: str) -> str:
+def exclude(curieosity, nb, topic: str) -> str:
     """Strike a topic out of the plan for good (it survives rebuilds). -> the topic matched."""
-    plan, done, row = current(curie, nb)
-    names = [t["topic"] for t in (plan or {}).get("topics", [])] or syllabus(curie, nb)
+    plan, done, row = current(curieosity, nb)
+    names = [t["topic"] for t in (plan or {}).get("topics", [])] or syllabus(curieosity, nb)
     hit = next((t for t in names if t.lower() == topic.lower()), "") or _match(topic, names)
     if not hit:
         raise PlanError(f"No topic like {topic!r} in this notebook's plan.")
     excluded = json.loads(row["excluded"]) if row else []
     if hit not in excluded:
         excluded.append(hit)
-    curie.store.save_plan(nb["id"], plan or {}, done=done, excluded=excluded)
+    curieosity.store.save_plan(nb["id"], plan or {}, done=done, excluded=excluded)
     return hit
 
 
@@ -271,7 +271,7 @@ def write_markdown(nb, plan: dict, done: list) -> str:
             tick = "x" if block_key(day, b) in done else " "
             lines.append(f"- [{tick}] {b['activity']}: {b['topic']} ({b['minutes']} min)")
         lines.append("")
-    lines.append(f"_Made {time.strftime('%d %b %Y, %H:%M')} by Curie._")
+    lines.append(f"_Made {time.strftime('%d %b %Y, %H:%M')} by Curieosity._")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
     return path

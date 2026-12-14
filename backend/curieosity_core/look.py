@@ -1,14 +1,14 @@
-"""How Curie looks in a terminal: the palette, what the terminal can show, and when to hold still.
+"""How Curieosity looks in a terminal: the palette, what the terminal can show, and when to hold still.
 
-Roles, not colours: blue means Curie did this, pink means it's about you (your
+Roles, not colours: blue means Curieosity did this, pink means it's about you (your
 gaps, wrong answers, the reviewer's fixes), red is kept for real failures. Each
 role has a dark-terminal and a light-terminal shade, and is rounded to the
 nearest of 256 colours on terminals without 24-bit colour (Terminal.app).
 
     look.fg("blue", "text")      coloured text (plain text when colour is off)
     look.depth()                 24 | 256 | 16 | 0
-    look.still()                 True: no motion (piped, NO_COLOR, CI, CURIE_STILL=1…)
-    look.theme()                 "dark" | "light" (CURIE_THEME, else asks the terminal)
+    look.still()                 True: no motion (piped, NO_COLOR, CI, CURIEOSITY_STILL=1…)
+    look.theme()                 "dark" | "light" (CURIEOSITY_THEME, else asks the terminal)
 """
 from __future__ import annotations
 
@@ -53,8 +53,8 @@ def depth() -> int:
     if "depth" not in _cache:
         if not sys.stdout.isatty() or _env_off():
             d = 0
-        elif os.environ.get("CURIE_COLORS") in ("0", "16", "256", "24"):
-            d = int(os.environ["CURIE_COLORS"])
+        elif os.environ.get("CURIEOSITY_COLORS") in ("0", "16", "256", "24"):
+            d = int(os.environ["CURIEOSITY_COLORS"])
         elif os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
             d = 24
         elif os.environ.get("TERM_PROGRAM") in ("iTerm.app", "WezTerm", "ghostty", "vscode"):
@@ -68,8 +68,8 @@ def depth() -> int:
 
 
 def still() -> bool:
-    """No motion: piped output, NO_COLOR, TERM=dumb, CI, or CURIE_STILL=1 (colour stays)."""
-    return (depth() == 0 or os.environ.get("CURIE_STILL") not in (None, "", "0")
+    """No motion: piped output, NO_COLOR, TERM=dumb, CI, or CURIEOSITY_STILL=1 (colour stays)."""
+    return (depth() == 0 or os.environ.get("CURIEOSITY_STILL") not in (None, "", "0")
             or not sys.stdin.isatty())
 
 
@@ -84,11 +84,11 @@ def height() -> int:
 
 
 def theme() -> str:
-    """'light' or 'dark'. CURIE_THEME wins; otherwise the terminal is asked for its
+    """'light' or 'dark'. CURIEOSITY_THEME wins; otherwise the terminal is asked for its
     background colour (OSC 11, 80 ms to answer); no answer means dark."""
     if "theme" in _cache:
         return _cache["theme"]
-    t = os.environ.get("CURIE_THEME", "").lower()
+    t = os.environ.get("CURIEOSITY_THEME", "").lower()
     if t not in ("light", "dark"):
         t = _ask_background() or "dark"
     _cache["theme"] = t

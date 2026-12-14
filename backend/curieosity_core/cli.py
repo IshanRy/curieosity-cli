@@ -1,41 +1,41 @@
-"""`curie` — the study tutor in a terminal, on your own models or your own keys.
+"""`curieosity` — the study tutor in a terminal, on your own models or your own keys.
 
-    curie                          the home screen: arrow keys, a suggestion of what to do next
-    curie setup                    pick local models or your API keys (no account)
-    curie doctor                   check models, embeddings, web, and prompt sizes
-    curie new "name"               make a notebook: a folder in ~/Curie for your files
-    curie notebooks                list them (› marks the open one)
-    curie open "name"              switch notebook
-    curie folder                   show the open notebook's folder in Finder
-    curie add <file|folder>...     copy notes into the open notebook (or just drop them in)
-    curie sources                  what's in the open notebook
-    curie ask "question"           one question, one answer
-    curie plan [new|today|done n]  your study plan for this notebook (--exam YYYY-MM-DD)
-    curie diagnostic               one question per topic; rebuilds the plan around the results
-    curie flashcards [topic]       flashcards, reviewed here, saved as .md and Anki .tsv
-    curie fix [gap id]             re-teach a gap: explain, check, switch style if it didn't land
-    curie review                   today's mistakes grouped into what's behind them, with fixes
-    curie next                     what to do now
-    curie chat                     a conversation (/quiz /gaps /web /new /debug /exit)
-    curie quiz [topic] [-n 5]      a multiple-choice quiz from your notes
-    curie gaps [--all] [--resolve ID]   your open misconceptions
-    curie web "query" [--add N]    search the web, add the best N pages to your notes
-    curie search "query"           show which passages a question would use
+    curieosity                          the home screen: arrow keys, a suggestion of what to do next
+    curieosity setup                    pick local models or your API keys (no account)
+    curieosity doctor                   check models, embeddings, web, and prompt sizes
+    curieosity new "name"               make a notebook: a folder in ~/Curieosity for your files
+    curieosity notebooks                list them (› marks the open one)
+    curieosity open "name"              switch notebook
+    curieosity folder                   show the open notebook's folder in Finder
+    curieosity add <file|folder>...     copy notes into the open notebook (or just drop them in)
+    curieosity sources                  what's in the open notebook
+    curieosity ask "question"           one question, one answer
+    curieosity plan [new|today|done n]  your study plan for this notebook (--exam YYYY-MM-DD)
+    curieosity diagnostic               one question per topic; rebuilds the plan around the results
+    curieosity flashcards [topic]       flashcards, reviewed here, saved as .md and Anki .tsv
+    curieosity fix [gap id]             re-teach a gap: explain, check, switch style if it didn't land
+    curieosity review                   today's mistakes grouped into what's behind them, with fixes
+    curieosity next                     what to do now
+    curieosity chat                     a conversation (/quiz /gaps /web /new /debug /exit)
+    curieosity quiz [topic] [-n 5]      a multiple-choice quiz from your notes
+    curieosity gaps [--all] [--resolve ID]   your open misconceptions
+    curieosity web "query" [--add N]    search the web, add the best N pages to your notes
+    curieosity search "query"           show which passages a question would use
 
 Finding where a bad answer came from:
-    curie trace [N] [--full]       the last run (or N back): every step, every model call, flagged
-    curie trace --call K           call K of it in full: the exact prompt sent and the exact output
-    curie trace list               recent runs
-    curie replay K [--model M]     re-send call K's exact prompt (to another model; --times 3)
-    curie eval questions.txt       run a fixed set of questions, score them, save a report
-Swap tests for one run: CURIE_SMALL=… / CURIE_LARGE=… (another model in that tier),
-CURIE_SKIP=review,router_answer,gaps (turn steps off). Traces live in ~/.curie/traces.
+    curieosity trace [N] [--full]       the last run (or N back): every step, every model call, flagged
+    curieosity trace --call K           call K of it in full: the exact prompt sent and the exact output
+    curieosity trace list               recent runs
+    curieosity replay K [--model M]     re-send call K's exact prompt (to another model; --times 3)
+    curieosity eval questions.txt       run a fixed set of questions, score them, save a report
+Swap tests for one run: CURIEOSITY_SMALL=… / CURIEOSITY_LARGE=… (another model in that tier),
+CURIEOSITY_SKIP=review,router_answer,gaps (turn steps off). Traces live in ~/.curieosity/traces.
 
 Every message shows its steps live (route, find, write, check, remember): which
 model, tokens in and out, time, rate-limit waits, and why anything failed.
 --quiet hides them; in chat, /steps toggles them. --debug adds the full trace.
 
-Notebooks: Curie reads whatever is in the open notebook's folder, every time —
+Notebooks: Curieosity reads whatever is in the open notebook's folder, every time —
 add, change or delete files there and it notices. Quizzes are saved as Markdown
 in the notebook's generated/ folder. With no notebook yet, the first command
 that needs one makes one for you.
@@ -53,7 +53,7 @@ from . import (config, flashcards as fcmod, gaps as gapmod, ingest, library, loo
 from .providers import LLM, NoModel
 from .steps import StepView
 from .store import Store
-from .tutor import Curie
+from .tutor import Curieosity
 
 _TTY = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 
@@ -64,7 +64,7 @@ def _c(code, s):
 
 dim = lambda s: _c("2", s)        # noqa: E731
 bold = lambda s: _c("1", s)       # noqa: E731
-# Roles from the look plan: blue = Curie did this, pink = about you, red = a real failure.
+# Roles from the look plan: blue = Curieosity did this, pink = about you, red = a real failure.
 green = lambda s: look.fg("blue", s)     # noqa: E731  (✓, done — blue, not green)
 red = lambda s: look.fg("error", s)      # noqa: E731
 yellow = lambda s: look.fg("warn", s)    # noqa: E731
@@ -91,16 +91,16 @@ def _ask_input(prompt, default="", eof=None):
     return v or default
 
 
-def _curie(need_model=True) -> Curie:
+def _curieosity(need_model=True) -> Curieosity:
     """need_model=False for commands that only read files and search (no chat model)."""
     cfg = config.load()
     if need_model and not cfg.get("providers"):
-        sys.exit("Curie isn't set up yet. Run: curie setup")
+        sys.exit("Curieosity isn't set up yet. Run: curieosity setup")
     if cfg.get("mode") == "cloud":
-        sys.exit("Cloud mode (Curie's own models, with sign-in) isn't built yet. "
-                 "Run `curie setup` and pick local models or your own keys.")
+        sys.exit("Cloud mode (Curieosity's own models, with sign-in) isn't built yet. "
+                 "Run `curieosity setup` and pick local models or your own keys.")
     global _LAST
-    _LAST = Curie(cfg, Store(), LLM(cfg))
+    _LAST = Curieosity(cfg, Store(), LLM(cfg))
     return _LAST
 
 
@@ -150,62 +150,8 @@ def cmd_setup(a):
         print(f"{p['name']}: {LLM(cfg).ping(p)}")
         return
 
-    print(bold("Curie setup") + dim(f"  (saved to {config.CONFIG_PATH})\n"))
-    print("How should Curie think?\n"
-          "  1  Local models on this computer (Ollama, llama.cpp, LM Studio) — no account, no keys\n"
-          "  2  My own API keys (Groq, Gemini, OpenAI, OpenRouter) — no account\n"
-          "  3  Curie's cloud models, with sign-in")
-    choice = _ask_input("Choose 1, 2 or 3", "1")
-    if choice == "3":
-        print(yellow("\nCloud mode isn't built yet — it needs a sign-in page on the website. "
-                     "Pick 1 or 2 for now."))
-        return
-    providers = []
-    if choice == "1":
-        name = _ask_input("Which local server: ollama, mlx, llamacpp or lmstudio", "ollama")
-        pre = config.PRESETS.get(name) or sys.exit(f"unknown: {name}")
-        base = _ask_input("Address", pre["base_url"])
-        small = _ask_input("Small model (routing, checking)", pre["small"])
-        large = _ask_input("Large model (teaching, quizzes)", pre["large"])
-        embed = _ask_input("Embedding model (blank = keyword search only)", pre["embed"])
-        providers.append(config.provider(name, base_url=base, small=small, large=large, embed=embed))
-        if _ask_input("Add an API provider as a fallback when the local one fails? y/n", "n") == "y":
-            choice = "2"
-    if choice == "2":
-        while True:
-            name = _ask_input("Provider: groq, gemini, openai or openrouter (blank to finish)", "")
-            if not name:
-                break
-            if name not in config.PRESETS:
-                print("  unknown provider")
-                continue
-            pre = config.PRESETS[name]
-            env = pre.get("key_env", "")
-            have_env = bool(env and os.environ.get(env))
-            key = "" if have_env else _ask_input(f"  API key (or leave blank and set {env})", "")
-            providers.append(config.provider(
-                name, key=key, small=_ask_input("  Small model", pre["small"]),
-                large=_ask_input("  Large model", pre["large"]),
-                embed=_ask_input("  Embedding model (blank = none)", pre["embed"])))
-    if not providers:
-        print("Nothing set up.")
-        return
-    cfg["providers"] = providers
-    cfg["mode"] = "local" if providers[0]["name"] in config.LOCAL_PRESETS else "keys"
-    print("\nWeb search (optional) uses Firecrawl: your key with the hosted API, or your own instance.")
-    w = _ask_input("Firecrawl address (blank = skip)", "")
-    if w:
-        cfg["web"]["base_url"] = w
-        if "firecrawl.dev" in w and not os.environ.get("FIRECRAWL_API_KEY"):
-            cfg["web"]["key"] = _ask_input("Firecrawl API key", "")
-    else:
-        cfg["web"]["base_url"] = ""
-    config.save(cfg)
-    print()
-    llm = LLM(cfg)
-    for p in providers:
-        print(f"  {p['name']:<10} {llm.ping(p)}")
-    print(green("\nSaved.") + ' Next: curie new "a name"   (makes a folder for your notes)')
+    from . import setup as setupmod
+    setupmod.run(sys.modules[__name__])
 
 
 # ── doctor ──────────────────────────────────────────────────────────────────
@@ -238,7 +184,7 @@ def cmd_doctor(a):
     total = st.chunk_count()
     if emb and total and have == 0:
         line = yellow(f"keywords only for now — {emb} is set up but 0 of {total} passages have been "
-                      "embedded (they are on the next `curie sources` or question)")
+                      "embedded (they are on the next `curieosity sources` or question)")
     elif emb:
         line = f"keywords + meaning ({emb}, {have} of {total} passages embedded)"
     else:
@@ -249,7 +195,7 @@ def cmd_doctor(a):
     print(bold("Pictures ") + ("OCR: Apple Vision" if _fig.ocr_available() else
                                dim("OCR: off (Mac only: pip install ocrmac)"))
           + " · " + ("vision: " + ", ".join(vis) if vis else
-                     yellow("vision: none — diagrams won't be read (`curie setup` with Gemini or Groq)"))
+                     yellow("vision: none — diagrams won't be read (`curieosity setup` with Gemini or Groq)"))
           + ("" if cfg.get("read_images", True) else dim("  (turned off: read_images false)")))
     print(bold("Web    ") + (config.web_url(cfg) or "off")
           + ("" if not config.web_url(cfg) else "  key=" + ("set" if config.web_key(cfg) else "none")))
@@ -273,7 +219,7 @@ def _show_event(e):
         if e.get("pictures"):
             bad = e.get("pictures_failed") or 0
             print(dim(f"    read {e.get('pictures_read', 0)} of {e['pictures']} pictures")
-                  + (yellow(" — no vision model set up (`curie setup` with Gemini or Groq)") if bad and e.get("no_vision")
+                  + (yellow(" — no vision model set up (`curieosity setup` with Gemini or Groq)") if bad and e.get("no_vision")
                      else yellow(f" — {bad} later (rate limit)") if bad else ""))
     elif k == "figures":
         print(green("  + ") + name + dim(f"  {e['chunks']} more passages from its pictures"))
@@ -325,7 +271,7 @@ def _sync(c, nb):
 def _notebook(c, create=True):
     """The open notebook, synced and scoping every search. With none open, make one."""
     for name, n in nbmod.prune(c.store):
-        print(dim(f"notebook {name}'s folder is gone, so Curie forgot it too: {n['passages']} passages, "
+        print(dim(f"notebook {name}'s folder is gone, so Curieosity forgot it too: {n['passages']} passages, "
                   f"{n['chats']} chats and {n['quizzes']} quizzes deleted (your gaps stay)"))
     nb = nbmod.current(c.cfg, c.store)
     if nb is None:
@@ -359,7 +305,7 @@ def _announce_new(nb, reveal=True):
 
 
 def cmd_new(a):
-    c = _curie(need_model=False)
+    c = _curieosity(need_model=False)
     name = " ".join(a.name)
     existed = bool(name) and os.path.isdir(os.path.join(nbmod.root(), nbmod._safe_name(name)))
     nb = nbmod.create(c.store, name)
@@ -370,12 +316,12 @@ def cmd_new(a):
 
 
 def cmd_notebooks(a):
-    c = _curie(need_model=False)
+    c = _curieosity(need_model=False)
     nbmod.discover(c.store)                          # picks up folders made in Finder
     cur = str(c.cfg.get("notebook") or "")
     rows = [nb for nb in c.store.notebooks() if os.path.isdir(nb["path"])]
     if not rows:
-        print('No notebooks yet. Make one: curie new "Chem paper 2"')
+        print('No notebooks yet. Make one: curieosity new "Chem paper 2"')
     for nb in rows:
         here = nb["path"] == cur
         print((bold("› ") if here else "  ") + (bold(nb["name"]) if here else nb["name"])
@@ -383,21 +329,21 @@ def cmd_notebooks(a):
 
 
 def cmd_open(a):
-    c = _curie(need_model=False)
+    c = _curieosity(need_model=False)
     name = " ".join(a.name)
     try:
         nb = nbmod.find(c.store, name)
     except nbmod.NotebookError as e:
         sys.exit(str(e))
     if not nb:
-        sys.exit(f'No notebook called {name!r}. Make it: curie new "{name}"   (or: curie notebooks)')
+        sys.exit(f'No notebook called {name!r}. Make it: curieosity new "{name}"   (or: curieosity notebooks)')
     nbmod.use(c.cfg, c.store, nb)
     print(bold("Notebook: ") + nb["name"] + dim(f"  {nb['path']}"))
     _sync(c, nb)
 
 
 def cmd_folder(a):
-    c = _curie(need_model=False)
+    c = _curieosity(need_model=False)
     nb = _notebook(c)
     if not nbmod.reveal(nb["path"]):
         print(nb["path"])
@@ -405,10 +351,10 @@ def cmd_folder(a):
 
 # ── notes ───────────────────────────────────────────────────────────────────
 def cmd_add(a):
-    c = _curie(need_model=False)
+    c = _curieosity(need_model=False)
     nb = _notebook(c)
     if not c.llm.embed_model():
-        print(dim("No embedder — these will be found by keywords only. (`curie doctor` says why.)"))
+        print(dim("No embedder — these will be found by keywords only. (`curieosity doctor` says why.)"))
     for src, dest, why in nbmod.import_paths(nb, a.paths):
         if why == "already in this notebook":
             continue
@@ -419,7 +365,7 @@ def cmd_add(a):
 
 def cmd_sources(a):
     if getattr(a, "reread", False):
-        c = _curie()
+        c = _curieosity()
         nb = _notebook(c, create=False)
         if nb is None:
             sys.exit("No notebook open.")
@@ -427,17 +373,17 @@ def cmd_sources(a):
         print(dim(f"reading {n} file{'s' if n != 1 else ''} again, pictures included…"))
         _sync(c, nb)
         return
-    c = _curie(need_model=False)
+    c = _curieosity(need_model=False)
     nb = _notebook(c, create=False)
     if nb is None:
         rows = c.store.sources()
         if not rows:
-            print('No notebook yet. Make one: curie new "a name"')
+            print('No notebook yet. Make one: curieosity new "a name"')
             return
         print(dim("No notebook open. Notes added before notebooks existed:"))
         for s in rows:
             print(f"  {s['id']:>3}  {s['name']}  " + dim(f"{s['n_chunks']} passages, {s['n_embedded']} embedded"))
-        print(dim('\nThese aren\'t in any notebook. To study from notebooks: curie new "a name"'))
+        print(dim('\nThese aren\'t in any notebook. To study from notebooks: curieosity new "a name"'))
         return
     print(bold(nb["name"]) + dim(f"  {nb['path']}"))
     rows = c.store.notebook_files(nb["id"])
@@ -455,7 +401,7 @@ def cmd_sources(a):
 
 
 def cmd_search(a):
-    c = _curie(need_model=False)
+    c = _curieosity(need_model=False)
     _notebook(c)
     for p in retrieve.search(c.store, c.llm, a.query, k=a.k):
         print(bold(f"[{p['name']} {p['page']}]".replace(" ]", "]")) + dim(f"  {p['why']}"))
@@ -470,25 +416,17 @@ def _show_turn(c, r, debug, tv=None):
     styled = look.depth() > 0
     lines_up = tv.answer_lines if tv else 0
     if r.get("discard_stream") and lines_up:
-        if lines_up < look.height() - 2:
-            sys.stdout.write(f"\x1b[{lines_up}A" + "\x1b[2K\n" * lines_up + f"\x1b[{lines_up}A")
-        else:
-            print(dim("(that answer didn't come from your notes, so it was withdrawn)"))
+        _wipe_answer(lines_up, "↑ that draft didn't come from your notes, so it was withdrawn")
         lines_up = 0
     first, answer = r.get("first_answer") or "", r.get("answer") or ""
     rv = r.get("review") or {}
+    corrected = bool(rv.get("applied") and first and answer != first)
     if r.get("streamed") and first:
-        if rv.get("applied") and answer != first:
-            if not pen.animate(first, answer, lines_up):
-                ops, share = pen.changes(first, answer)
-                if share <= pen.MAX_SHARE and lines_up and lines_up < look.height() - 3:
-                    scr = look.Screen()
-                    scr.n = lines_up
-                    scr.draw(pen.static(first, answer))
-                    scr.keep()
-                else:
-                    print(look.fg("pink", "✎ the reviewer found problems, so Curie rewrote it:"))
-                    view.print_answer(answer)
+        if corrected:
+            _show_correction(first, answer, rv.get("note"), lines_up)
+    elif corrected:
+        # Not streamed: only the fixed answer is ever shown, but say it was checked and fixed.
+        _show_correction(first, answer, rv.get("note"), 0)
     elif answer:
         if not styled:
             print()
@@ -500,14 +438,9 @@ def _show_turn(c, r, debug, tv=None):
         print((look.fg("dim", "└─ ") + look.fg("blue", ", ".join(r["sources"]))) if styled
               else dim("\nfrom: " + ", ".join(r["sources"])))
     if rv and rv.get("supported") is False:
-        if rv.get("applied"):
-            n = len(pen.changes(first, answer)[0]) if first else 0
-            print(look.fg("pink", "✎ reviewer: " + (rv.get("note") or "fixed something that wasn't right")
-                          + (f" · {n} fix{'es' if n != 1 else ''}" if n else "")))
-            if not styled and first:
-                for ln in pen.summary(first, answer):
-                    print("  " + ln)
-        else:
+        if corrected:
+            _correction_summary(first, answer)
+        elif not rv.get("applied"):
             print(look.fg("pink", "✎ reviewer: " + (rv.get("note") or "some of that isn't in your notes")))
     for claim, right in (rv or {}).get("notes_wrong") or []:
         print(look.fg("pink", f"✎ your notes may be wrong here: they say \"{claim}\" — {right}"))
@@ -522,8 +455,53 @@ def _show_turn(c, r, debug, tv=None):
     n = len(tracefile.pipeline_flags(c.last_pipeline or {})) + sum(
         len(tracefile.call_flags(x)) for x in r.get("trace") or [])
     if n:
-        print(look.fg("dim", f"⚑ {n} thing{'s' if n != 1 else ''} looked off in that turn — `curie trace` to see"))
+        print(look.fg("dim", f"⚑ {n} thing{'s' if n != 1 else ''} looked off in that turn — `curieosity trace` to see"))
     return r.get("action")
+
+
+def _wipe_answer(lines_up, why):
+    """Take the streamed draft off the screen. Lines already scrolled up out of
+    the window can't be taken back, so then a marker says the draft above is void."""
+    room = look.height() - 3
+    k = min(lines_up, max(0, room))
+    if k and sys.stdout.isatty():
+        sys.stdout.write(f"\x1b[{k}A\r\x1b[J")
+        sys.stdout.flush()
+    if lines_up > k or not sys.stdout.isatty():
+        print(look.fg("pink", _wrap("✎ " + why)))
+
+
+def _show_correction(first, answer, note, lines_up):
+    """The reviewer caught a problem and the tutor rewrote its answer. The draft is
+    replaced, not left above the fix: when the change is small the red pen shows
+    it being crossed out first, then the clean answer takes its place, under one
+    line that says what happened."""
+    from . import pen
+    marked = 0
+    if lines_up:
+        marked = pen.animate(first, answer, lines_up) or 0
+        if marked:
+            time.sleep(1.4)                       # long enough to see what was crossed out
+        _wipe_answer(marked or lines_up, "↑ that first draft had a mistake — the corrected answer is below")
+    why = (note or "part of it wasn't supported by your notes").strip().rstrip(".")
+    head = _wrap(f"✎ Corrected answer — the checker caught a problem in the first draft ({why}), "
+                 "so it was rewritten:").split("\n")
+    first_line = head[0][len("✎ Corrected answer"):]
+    print(look.fg("pink", "✎ Corrected answer") + look.fg("dim", first_line))
+    for ln in head[1:]:
+        print(look.fg("dim", ln))
+    view.print_answer(answer) if look.depth() > 0 else print(_wrap(answer))
+
+
+def _correction_summary(first, answer):
+    """What changed between the draft and the corrected answer, in a few lines."""
+    from . import pen
+    ops, share = pen.changes(first, answer)
+    if share > pen.MAX_SHARE:
+        print(look.fg("dim", "  (most of it was rewritten, so there's no word-by-word list)"))
+        return
+    for ln in pen.summary(first, answer):
+        print(look.fg("dim", "  " + ln.replace("fix: ", "changed: ")))
 
 
 def _turn(c, msg, sid, quiet, debug):
@@ -576,13 +554,13 @@ def _run_action(c, action, session_debug):
         _check_notes(c, action.get("about") or "")
     elif kind == "web":
         if not config.web_url(c.cfg):
-            print(dim("(web search isn't set up — `curie setup` to add Firecrawl)"))
+            print(dim("(web search isn't set up — `curieosity setup` to add Firecrawl)"))
         elif asked or _ask_input(f"\nSearch the web for {action['query'][:60]!r}? y/n", "n", eof="n") == "y":
             _web(c, action["query"], add=2)
 
 
 def cmd_ask(a):
-    c = _curie()
+    c = _curieosity()
     _notebook(c)
     _watch(c, a.quiet)
     r, tv = _turn(c, " ".join(a.question), None, a.quiet, a.debug)
@@ -590,7 +568,7 @@ def cmd_ask(a):
 
 
 def cmd_chat(a):
-    c = _curie()
+    c = _curieosity()
     nb = _notebook(c)
     sid = c.store.new_session()
     debug = a.debug
@@ -599,10 +577,11 @@ def cmd_chat(a):
     if opening.fits() and not getattr(a, "start", None):
         for ln in opening.left_art()[:6]:          # the still tile; the animation is the home screen's
             print(ln)
-    print(dim(f"Curie · {nb['name']} — ask anything about the notes in this notebook.\n"
+    print(dim(f"Curieosity · {nb['name']} — ask anything about the notes in this notebook.\n"
               "  Just type. Say \"quiz me on X\" or \"make flashcards\" and it does it.\n"
-              "  / on its own lists every command (Tab completes them) · /exit goes back"))
-    _chat_completion()
+              "  Type / to see every command · /exit goes back"))
+    from .prompt import Prompt
+    line = Prompt(("cu > ", bold("cu > ")), SLASH, style=_MENU_STYLE)
     pending = getattr(a, "start", None)
     while True:
         if pending:
@@ -610,66 +589,77 @@ def cmd_chat(a):
             print(bold("\ncu > ") + msg)
         else:
             try:
-                msg = input(_PROMPT).strip()
+                msg = line.read().strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 return
         if not msg:
             continue
         if msg == "/" or msg in ("/help", "/?"):
-            i = menu.pick([(cmd, what) for cmd, what in _SLASH], title="", style=_MENU_STYLE)
-            if i is None:
-                continue
-            cmd = _SLASH[i][0].split()[0]
-            if cmd in ("/quiz", "/flashcards", "/fix", "/web", "/check"):
-                more = _ask_input(dim(f"  {cmd}") + dim(" (topic, or Enter for everything)" if cmd != "/web"
-                                                         else " what to search for")).strip()
-                msg = f"{cmd} {more}".strip()
-            else:
-                msg = cmd
-        if msg in ("/menu", "/home"):
+            _slash_help()
+            continue
+        word, rest = (msg.split(None, 1) + [""])[:2] if msg.startswith("/") else ("", "")
+        if word in ("/menu", "/home", "/exit", "/quit", "/q"):
             return
-        if msg in ("/exit", "/quit", "/q"):
-            return
-        if msg == "/new":
+        if word == "/new":
             sid = c.store.new_session()
             print(dim("new conversation"))
             continue
-        if msg == "/steps":
+        if word == "/steps":
             view = _watch(c, quiet=view is not None)
             print(dim(f"steps {'on' if view else 'off'}"))
             continue
-        if msg == "/debug":
+        if word == "/debug":
             debug = not debug
             print(dim(f"debug {'on' if debug else 'off'}"))
             continue
-        if msg == "/gaps":
+        if word == "/gaps":
             _gaps(c.store, False)
             continue
-        if msg == "/sources":
-            cmd_sources(argparse.Namespace())
+        if word == "/quiz":
+            _quiz(c, rest.strip(), 5, "medium", debug)
             continue
-        if msg.startswith("/quiz"):
-            _quiz(c, msg[5:].strip(), 5, "medium", debug)
+        if word == "/web":
+            if not rest.strip():
+                print(dim("what to search for? e.g. /web osmosis in plant cells"))
+                continue
+            _web(c, rest.strip(), add=2)
             continue
-        if msg.startswith("/web"):
-            _web(c, msg[4:].strip(), add=2)
-            continue
-        word = msg.split()[0][1:] if msg.startswith("/") else ""
-        if word in _CHAT_COMMANDS:
+        if word in _SLASH_RUNS:
             import shlex
+            sub = _SLASH_RUNS[word]
             try:
-                args = shlex.split(msg[1:])
+                args = shlex.split(rest)
             except ValueError:
-                args = msg[1:].split()
+                args = rest.split()
+            if word in ("/open", "/create", "/add", "/search") and not args:
+                need = [x for x in SLASH if x[0] == word][0][1]
+                print(dim(f"{word} needs {need.strip('<>')} after it, e.g. {word} " + {
+                    "/open": "Chem", "/create": '"Chem paper 2"', "/add": "~/Downloads/notes.pdf",
+                    "/search": "what is osmosis"}[word]))
+                continue
+            if word == "/search":
+                args = [" ".join(args)]
+            # only the commands that make model calls take --quiet
+            quiet = ["--quiet"] if not view and sub in ("plan", "diagnostic", "flashcards", "fix",
+                                                         "review", "check") else []
             try:
-                main(args + ([] if view or word == "next" else ["--quiet"]))
+                main([sub] + args + quiet)
             except SystemExit as e:
                 if e.code not in (None, 0):
                     print(red(str(e.code)))
+            if sub in ("open", "new", "setup", "add"):
+                # Another notebook, new files or new models: pick them up from here on.
+                c = _curieosity()
+                nb = _notebook(c)
+                sid = c.store.new_session()
+                view = _watch(c, quiet=view is None)
             continue
         if msg.startswith("/"):
-            print(dim("unknown command — the list is at the top of the chat"))
+            from .prompt import matches
+            close = matches(word[1:], SLASH)[:3]
+            print(dim(f"no command {word}" + (" — did you mean " + ", ".join(x[0] for x, _ in close) + "?"
+                                               if close else " — type / to see them all")))
             continue
         if os.path.isdir(nb["path"]):
             _sync(c, nb)                 # files dropped in mid-chat count from this message on
@@ -677,41 +667,50 @@ def cmd_chat(a):
         _run_action(c, _show_turn(c, r, debug, tv), debug)
 
 
-_SLASH = [("/quiz [topic]", "a 5-question quiz"), ("/flashcards [topic]", "flashcards, reviewed here"),
-          ("/plan", "your study plan"), ("/plan today", "just today's blocks"),
-          ("/diagnostic", "one question per topic, then a plan"), ("/next", "what to do now"),
-          ("/gaps", "your open misconceptions"), ("/fix [id]", "re-learn a gap"),
-          ("/review", "today's mistakes, explained"), ("/web <query>", "search the web, add pages"),
-          ("/sources", "what's in this notebook"), ("/check [topic]", "read your notes for mistakes"), ("/new", "start a fresh conversation"),
-          ("/steps", "show or hide the live steps"), ("/debug", "show every model call"),
-          ("/exit", "back to the home screen")]
+# Every command chat knows: (name, what goes after it, what it does). The list
+# that opens under the prompt when you type "/" is this, filtered as you type.
+SLASH = [
+    ("/quiz", "[topic]", "a 5-question quiz"),
+    ("/flashcards", "[topic]", "flashcards, reviewed here"),
+    ("/plan", "[today|new|done <n>]", "your study plan"),
+    ("/next", "", "what to do now"),
+    ("/diagnostic", "", "one question per topic, then a plan"),
+    ("/gaps", "", "your open misconceptions"),
+    ("/fix", "[id]", "re-learn a gap"),
+    ("/review", "", "today's mistakes, explained"),
+    ("/check", "[topic]", "read your notes for mistakes"),
+    ("/add", "<file or folder>", "add notes to this notebook"),
+    ("/sources", "", "what's in this notebook"),
+    ("/search", "<question>", "the passages a question would use"),
+    ("/web", "<query>", "search the web, add pages"),
+    ("/notebooks", "", "list your notebooks"),
+    ("/open", "<notebook>", "switch to another notebook"),
+    ("/create", "<name>", "make a new notebook and switch to it"),
+    ("/folder", "", "where this notebook's files are"),
+    ("/new", "", "start a fresh conversation"),
+    ("/steps", "", "show or hide the live steps"),
+    ("/debug", "", "show every model call"),
+    ("/trace", "", "the last answer, step by step"),
+    ("/doctor", "", "check everything works"),
+    ("/setup", "", "change models or API keys"),
+    ("/help", "", "list every command"),
+    ("/exit", "", "back to the home screen"),
+]
+# Commands chat runs exactly as the terminal does: /plan today == curieosity plan today
+_SLASH_RUNS = {"/plan": "plan", "/diagnostic": "diagnostic", "/flashcards": "flashcards", "/fix": "fix",
+               "/review": "review", "/next": "next", "/check": "check", "/add": "add",
+               "/sources": "sources", "/search": "search", "/notebooks": "notebooks", "/open": "open",
+               "/create": "new", "/folder": "folder", "/trace": "trace", "/doctor": "doctor",
+               "/setup": "setup"}
 _MENU_STYLE = {"bold": bold, "dim": dim, "accent": lambda x: look.fg("blue", x)}
-# Colour codes in a readline prompt must sit between \001 and \002, or the
-# cursor lands in the wrong place when you edit a long line.
-_PROMPT = "\n\001\x1b[1m\002cu > \001\x1b[0m\002" if _TTY else "\ncu > "
 
 
-def _chat_completion():
-    """Tab completes slash commands in chat, where readline exists (macOS, Linux)."""
-    try:
-        import readline
-    except ImportError:
-        return
-    words = sorted({w.split()[0] for w, _ in _SLASH} | {"/menu", "/help"})
-
-    def complete(text, state):
-        hits = [w + " " for w in words if w.startswith(text)] if text.startswith("/") else []
-        return hits[state] if state < len(hits) else None
-    readline.set_completer(complete)
-    readline.set_completer_delims(" ")
-    if "libedit" in (readline.__doc__ or ""):
-        readline.parse_and_bind("bind ^I rl_complete")       # macOS's readline
-    else:
-        readline.parse_and_bind("tab: complete")
-
-
-# Commands chat runs exactly as the terminal does: /plan today == curie plan today
-_CHAT_COMMANDS = ("plan", "diagnostic", "flashcards", "fix", "review", "next", "check")
+def _slash_help():
+    w = max(len(n + (" " + a if a else "")) for n, a, _ in SLASH)
+    print()
+    for n, a, what in SLASH:
+        label = n + (" " + a if a else "")
+        print("  " + bold(n) + (" " + dim(a) if a else "") + " " * (w - len(label) + 2) + dim(what))
 
 
 # ── quizzes ─────────────────────────────────────────────────────────────────
@@ -800,13 +799,13 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
         for closed in m["closed"]:
             print(green(f"   gap closed: {closed}"))
     c.store.finish_quiz(qid, score)
-    print(bold(f"\n{score}/{len(q['items'])}") + dim("  — wrong answers are saved as gaps (curie gaps)"))
+    print(bold(f"\n{score}/{len(q['items'])}") + dim("  — wrong answers are saved as gaps (curieosity gaps)"))
     save()
     return q
 
 
 def cmd_quiz(a):
-    c = _curie()
+    c = _curieosity()
     _notebook(c)
     _watch(c, a.quiet)
     if getattr(a, "gaps", False):
@@ -854,7 +853,7 @@ def _gaps(st, show_all):
         if meta:
             print(dim("       " + " · ".join(meta)))
     print(dim("\n  hold: how strongly it still has you (fades by half every half-life without it coming back)."
-              "\n  Re-teach one: curie fix <id>   Close one by hand: curie gaps --resolve <id>"))
+              "\n  Re-teach one: curieosity fix <id>   Close one by hand: curieosity gaps --resolve <id>"))
 
 
 def cmd_gaps(a):
@@ -888,7 +887,7 @@ def _show_plan(plan, done, days_ahead=7, fresh=False):
     late = planner.overdue(plan, done)
     if late:
         print(yellow(f"\n  {len(late)} block{'s' if len(late) != 1 else ''} from earlier days not done yet "
-                     "(curie plan today shows them first)"))
+                     "(curieosity plan today shows them first)"))
     print()
     today_iso = time.strftime("%Y-%m-%d")
     shown = 0
@@ -916,13 +915,13 @@ def _today_blocks(plan, done):
     return out
 
 
-_ACTIVITY_CMD = {"learn": 'curie chat   (ask: "teach me {t}")', "quiz": 'curie quiz "{t}"',
-                 "flashcards": 'curie flashcards "{t}"', "review": 'curie quiz "{t}"',
-                 "test": "curie diagnostic"}
+_ACTIVITY_CMD = {"learn": 'curieosity chat   (ask: "teach me {t}")', "quiz": 'curieosity quiz "{t}"',
+                 "flashcards": 'curieosity flashcards "{t}"', "review": 'curieosity quiz "{t}"',
+                 "test": "curieosity diagnostic"}
 
 
 def cmd_plan(a):
-    c = _curie()
+    c = _curieosity()
     nb = _notebook(c)
     _watch(c, a.quiet)
     what = (a.what or ["show"])
@@ -947,14 +946,14 @@ def cmd_plan(a):
         if verb == "today":
             todo = _today_blocks(plan, done)
             if not todo:
-                print(green("Nothing left for today. ") + dim("curie plan shows the days ahead."))
+                print(green("Nothing left for today. ") + dim("curieosity plan shows the days ahead."))
                 return
             for i, (day, b) in enumerate(todo, 1):
                 late = day["date"] < time.strftime("%Y-%m-%d")
                 print(f"  {i}. {bold(b['activity'])} {b['topic']}" + dim(f"  {b['minutes']} min")
                       + (yellow("  (from " + day["date"][5:] + ")") if late else ""))
-                print(dim("     " + _ACTIVITY_CMD.get(b["activity"], "curie chat").format(t=b["topic"])))
-            print(dim("\n  Mark one done: curie plan done <number>   (or: curie plan done all)"))
+                print(dim("     " + _ACTIVITY_CMD.get(b["activity"], "curieosity chat").format(t=b["topic"])))
+            print(dim("\n  Mark one done: curieosity plan done <number>   (or: curieosity plan done all)"))
             return
         if verb == "done":
             todo = _today_blocks(plan, done)
@@ -978,7 +977,7 @@ def cmd_plan(a):
                                  days=a.days, minutes=a.minutes, notes=not a.no_notes)
             _show_plan(plan, planner.current(c, nb)[1])
             return
-        sys.exit("curie plan [show | new | today | done <n> | drop <topic>]")
+        sys.exit("curieosity plan [show | new | today | done <n> | drop <topic>]")
     except planner.PlanError as e:
         print(red(str(e)))
     except NoModel as e:
@@ -986,7 +985,7 @@ def cmd_plan(a):
 
 
 def cmd_diagnostic(a):
-    c = _curie()
+    c = _curieosity()
     nb = _notebook(c)
     _watch(c, a.quiet)
     print(dim("One question on each topic this notebook teaches. Your answers decide the plan."))
@@ -1004,7 +1003,7 @@ def cmd_diagnostic(a):
 
 # ── flashcards ──────────────────────────────────────────────────────────────
 def cmd_flashcards(a):
-    c = _curie()
+    c = _curieosity()
     nb = _notebook(c)
     _watch(c, a.quiet)
     topic = " ".join(a.topic)
@@ -1053,13 +1052,13 @@ def cmd_flashcards(a):
 
 # ── re-teaching a gap ───────────────────────────────────────────────────────
 def cmd_fix(a):
-    c = _curie()
+    c = _curieosity()
     nb = _notebook(c)
     _watch(c, a.quiet)
     if a.id:
         gap = c.store.misconception(a.id)
         if not gap or gap["resolved_at"] is not None:
-            sys.exit(f"No open gap #{a.id}. See them with: curie gaps")
+            sys.exit(f"No open gap #{a.id}. See them with: curieosity gaps")
     else:
         open_ = c.store.open_misconceptions(limit=200)
         if not open_:
@@ -1089,7 +1088,7 @@ def cmd_fix(a):
             view.end()
         print(dim(f"\n— {reteach.STYLE_NAME.get(tag, tag)} —\n") + _wrap(text))
         if not item:
-            print(dim("\n(no check question came back — ask about it in curie chat)"))
+            print(dim("\n(no check question came back — ask about it in curieosity chat)"))
             return
         print("\n" + bold("Check: ") + _wrap(item["question"]))
         letters = "ABCD"[:len(item["options"])]
@@ -1103,7 +1102,7 @@ def cmd_fix(a):
         if r["correct"]:
             print(green("   ✓ right") + (dim("  — " + r["explanation"]) if r["explanation"] else ""))
             print(green(f"   gap #{gap['id']} closed.") if r["closed"] else
-                  dim(f"   one more right answer on this closes it (it'll come up in quizzes, or: curie fix {gap['id']})"))
+                  dim(f"   one more right answer on this closes it (it'll come up in quizzes, or: curieosity fix {gap['id']})"))
             return
         print(red(f"   ✗ it's {letters[item['correct_index']]}: {r['answer']}"))
         if r["next_tag"] is None:
@@ -1114,7 +1113,7 @@ def cmd_fix(a):
 
 # ── the day's review, and what to do next ───────────────────────────────────
 def cmd_review(a):
-    c = _curie()
+    c = _curieosity()
     nb = _notebook(c)
     _watch(c, a.quiet)
     since = gapmod.start_of_today() - 86400 * max(0, a.days - 1)
@@ -1140,7 +1139,7 @@ def cmd_review(a):
 
 
 def cmd_next(a):
-    c = _curie(need_model=False)
+    c = _curieosity(need_model=False)
     nb = _notebook(c)
     plan, done, _ = planner.current(c, nb)
     tips = []
@@ -1149,21 +1148,21 @@ def cmd_next(a):
         if todo:
             day, b = todo[0]
             tips.append((f"{b['activity']} {b['topic']} ({b['minutes']} min, from your plan)",
-                         _ACTIVITY_CMD.get(b["activity"], "curie chat").format(t=b["topic"])))
+                         _ACTIVITY_CMD.get(b["activity"], "curieosity chat").format(t=b["topic"])))
     open_ = sorted(c.store.open_misconceptions(limit=200),
                    key=lambda g: (g["notebook_id"] != nb["id"], -Store.strength(g), -g["seen"]))
     if open_ and Store.strength(open_[0]) > 0.5:
         g = open_[0]
-        tips.append((f"re-learn gap #{g['id']}: {g['description'][:70]}", f"curie fix {g['id']}"))
+        tips.append((f"re-learn gap #{g['id']}: {g['description'][:70]}", f"curieosity fix {g['id']}"))
     if not plan:
         has_evidence = any(at for _q, at in c.store.quizzes_for(nb["id"]))
         tips.append(("take the diagnostic, so the plan knows your weak spots" if not has_evidence
                      else "make a study plan from your notes and quiz results",
-                     "curie diagnostic" if not has_evidence else "curie plan new"))
+                     "curieosity diagnostic" if not has_evidence else "curieosity plan new"))
     if not c.store.notebook_files(nb["id"]):
-        tips = [("put some notes in this notebook", "curie folder   (then drop files in)")]
+        tips = [("put some notes in this notebook", "curieosity folder   (then drop files in)")]
     if not tips:
-        tips.append(("you're on top of it — test yourself on something", "curie quiz"))
+        tips.append(("you're on top of it — test yourself on something", "curieosity quiz"))
     for i, (what, how) in enumerate(tips[:3], 1):
         print(f"  {i}. {what}\n     " + dim(how))
 
@@ -1210,7 +1209,7 @@ def _web(c, query, add=0):
 
 
 def cmd_web(a):
-    c = _curie()
+    c = _curieosity()
     _notebook(c)
     _web(c, " ".join(a.query), add=a.add)
 
@@ -1222,7 +1221,7 @@ def cmd_trace(a):
     if a.which == "list":
         files = tracefile.recent(25)
         if not files:
-            print("No traces yet — run `curie ask` or anything else that uses a model.")
+            print("No traces yet — run `curieosity ask` or anything else that uses a model.")
         for i, f in enumerate(files, 1):
             try:
                 with open(f, encoding="utf-8") as fh:
@@ -1262,7 +1261,7 @@ def cmd_replay(a):
     old = calls[a.call - 1]
     if not old.get("messages"):
         sys.exit("That call has no saved prompt (it was traced before prompts were saved).")
-    c = _curie()
+    c = _curieosity()
     llm = c.llm
     tier = old.get("tier") or "large"
     if a.provider:
@@ -1293,7 +1292,7 @@ def cmd_replay(a):
     tracefile.save(llm, "replay", replayed=path, call=a.call)
 
 
-_EVAL_TEMPLATE = """# Curie eval questions. One block per question, blank line between blocks.
+_EVAL_TEMPLATE = """# Curieosity eval questions. One block per question, blank line between blocks.
 #   Q:       the question, as a student would type it
 #   expect:  words or phrases a correct answer MUST contain, comma-separated
 #   avoid:   (optional) words that mean it's wrong
@@ -1343,7 +1342,7 @@ def cmd_eval(a):
     items = _read_evals(a.file)
     if not items:
         sys.exit("No questions in that file (each needs a `Q:` line).")
-    c = _curie()
+    c = _curieosity()
     _notebook(c)
     rows = []
     for i, it in enumerate(items, 1):
@@ -1382,7 +1381,7 @@ def cmd_eval(a):
     out_dir = os.path.join(config.HOME, "evals")
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, time.strftime("%Y%m%d-%H%M%S") + ".md")
-    knobs = {k: v for k, v in os.environ.items() if k.startswith("CURIE_")}
+    knobs = {k: v for k, v in os.environ.items() if k.startswith("CURIEOSITY_")}
     with open(out, "w", encoding="utf-8") as f:
         f.write(f"# Eval {time.strftime('%Y-%m-%d %H:%M')}  ·  {os.path.basename(a.file)}\n\n")
         f.write(f"Models: {[(p.get('name'), p.get('small'), p.get('large')) for p in c.llm.chain]}  \n")
@@ -1398,7 +1397,7 @@ def cmd_eval(a):
     print(dim(f"report: {out}"))
 
 
-# ── curie check: read the notes for mistakes ────────────────────────────────
+# ── curieosity check: read the notes for mistakes ────────────────────────────────
 def _check_notes(c, about=""):
     from . import notes_check
     print(dim("\nreading your notes" + (f" on {about}" if about else "") + " for mistakes…"))
@@ -1425,17 +1424,17 @@ def _check_notes(c, about=""):
     new = [g for g in r["gaps"] if g.get("new")]
     if r["gaps"]:
         print(dim(f"\n{len(r['gaps'])} saved to your gaps" + (f" ({len(new)} new)" if len(new) != len(r["gaps"]) else "")
-                  + " — `curie fix` to re-learn them, or fix the files themselves."))
+                  + " — `curieosity fix` to re-learn them, or fix the files themselves."))
 
 
 def cmd_check(a):
-    c = _curie()
+    c = _curieosity()
     _notebook(c)
     _watch(c, a.quiet)
     _check_notes(c, " ".join(a.topic))
 
 
-# ── curie look: replay every moment of the look, no model needed ────────────
+# ── curieosity look: replay every moment of the look, no model needed ────────────
 _DEMO_Q = "why does a plant cell go turgid?"
 _DEMO_A = ("Water enters the cell by osmosis because the cell sap is more dilute than the water outside. "
            "As it fills, the vacuole pushes the cytoplasm against the cell wall.\n"
@@ -1470,11 +1469,9 @@ def _demo_chat():
     tv.on_event({"kind": "done", "agent": "review"})
     tv.end()
     from . import pen
-    if not pen.animate(_DEMO_A, _DEMO_FIX, tv.answer_lines):
-        for ln in pen.summary(_DEMO_A, _DEMO_FIX):
-            print("  " + ln)
+    _show_correction(_DEMO_A, _DEMO_FIX, "the notes say the sap is more concentrated", tv.answer_lines)
     print(look.fg("dim", "└─ ") + look.fg("blue", "osmosis.md"))
-    print(pink("✎ reviewer: the notes say the sap is more concentrated · 1 fix"))
+    _correction_summary(_DEMO_A, _DEMO_FIX)
 
 
 def _demo_add():
@@ -1508,9 +1505,9 @@ def cmd_look(a):
     from . import opening
     what = (a.what or "all").lower()
     if look.still():
-        print("Motion is off here (piped output, NO_COLOR, TERM=dumb, CI or CURIE_STILL), so there's nothing to play.")
+        print("Motion is off here (piped output, NO_COLOR, TERM=dumb, CI or CURIEOSITY_STILL), so there's nothing to play.")
         return
-    labels = ["★ Today's plan: learn Osmosis  (30 min)", "Chat with Curie", "Quiz me", "Study plan", "Flashcards",
+    labels = ["★ Today's plan: learn Osmosis  (30 min)", "Chat with Curieosity", "Quiz me", "Study plan", "Flashcards",
               "My gaps", "Today's mistakes, explained", "Notebook", "Settings", "Quit"]
     hint = "↑↓ move · Enter choose · 1–9 jump · q quit"
     moments = {
@@ -1521,7 +1518,7 @@ def cmd_look(a):
     order = ["first", "daily", "chat", "add", "gaps"] if what == "all" else [what]
     for name in order:
         if name not in moments:
-            sys.exit("curie look [first | daily | chat | add | gaps | all]")
+            sys.exit("curieosity look [first | daily | chat | add | gaps | all]")
         if name in ("first", "daily") and not opening.fits():
             print(dim(f"({name}: needs a terminal at least 68 columns wide and 20 rows tall)"))
             continue
@@ -1532,7 +1529,7 @@ def cmd_look(a):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="curie", description="Curie, the study tutor, in your terminal.",
+    ap = argparse.ArgumentParser(prog="curieosity", description="Curieosity, the study tutor, in your terminal.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__.split("\n", 2)[2])
     sub = ap.add_subparsers(dest="cmd")
@@ -1555,7 +1552,7 @@ def main(argv=None):
                    help="forget an earlier failed embedder download and try again")
     s.set_defaults(fn=cmd_doctor)
 
-    s = sub.add_parser("new", help="make a notebook (a folder in ~/Curie for your files)")
+    s = sub.add_parser("new", help="make a notebook (a folder in ~/Curieosity for your files)")
     s.add_argument("name", nargs="*")
     s.add_argument("--no-finder", action="store_true", help="don't open the folder in Finder")
     s.set_defaults(fn=cmd_new)
@@ -1656,7 +1653,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_trace)
 
     s = sub.add_parser("replay", help="re-send one recorded model call, to the same or another model")
-    s.add_argument("call", type=int, help="the call number, from `curie trace`")
+    s.add_argument("call", type=int, help="the call number, from `curieosity trace`")
     s.add_argument("--trace", default="1", help="which run (1 = newest)")
     s.add_argument("--model", help="send it to this model instead")
     s.add_argument("--provider", help="only this provider from your chain")
@@ -1672,7 +1669,7 @@ def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
     if not argv and menu.interactive():
-        from . import home                     # `curie` on its own: the arrow-key home screen
+        from . import home                     # `curieosity` on its own: the arrow-key home screen
         try:
             return home.run()
         except KeyboardInterrupt:
@@ -1697,7 +1694,7 @@ def main(argv=None):
         print()
         return 130
     finally:
-        # Whatever ran, its model calls are kept for `curie trace` (turns save their own).
+        # Whatever ran, its model calls are kept for `curieosity trace` (turns save their own).
         if _LAST is not None and a.cmd not in ("trace",):
             from . import tracefile
             tracefile.save(_LAST.llm, a.cmd)

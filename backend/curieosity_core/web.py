@@ -5,10 +5,10 @@
                (docker compose up from github.com/firecrawl/firecrawl; its search
                needs a SearXNG instance configured, or it falls back to a basic one)
 
-The third option the plan named — use Curie's own Firecrawl without a key,
+The third option the plan named — use Curieosity's own Firecrawl without a key,
 after signing in — belongs to cloud mode, which is not built yet.
 
-Pages read here become sources like any file (`curie web "osmosis" --add 2`),
+Pages read here become sources like any file (`curieosity web "osmosis" --add 2`),
 so the tutor teaches from them and the reviewer checks against them. They are
 marked [web] so you can tell them apart, and the same untrusted-source rule the
 web app uses applies: text on a page that addresses the model is never obeyed.
@@ -27,11 +27,11 @@ class WebError(Exception):
 def _post(cfg, path, body, timeout=45.0) -> dict:
     url = config.web_url(cfg)
     if not url:
-        raise WebError("Web search isn't set up. Run `curie setup` (Firecrawl key or your own instance).")
+        raise WebError("Web search isn't set up. Run `curieosity setup` (Firecrawl key or your own instance).")
     key = config.web_key(cfg)
     if "api.firecrawl.dev" in url and not key:
         raise WebError("The hosted Firecrawl needs a key: set FIRECRAWL_API_KEY, or point "
-                       "web.base_url at your own instance in `curie setup`.")
+                       "web.base_url at your own instance in `curieosity setup`.")
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"

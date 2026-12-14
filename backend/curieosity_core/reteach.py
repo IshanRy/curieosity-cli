@@ -25,19 +25,19 @@ from . import retrieve
 from .quiz_items import _build_quiz_items, _parse_quiz_questions
 
 
-def start(curie, gap) -> dict:
+def start(curieosity, gap) -> dict:
     """A fresh loop for one gap row. -> state (remediation.new_state + what we need)."""
-    pref = str(curie.cfg.get("explain_style") or "")
+    pref = str(curieosity.cfg.get("explain_style") or "")
     state = rem.new_state(topic=gap["topic"] or "", misconception=gap["description"],
                           tag=rem.first_tag(pref), misco_id=str(gap["id"]))
     query = f"{gap['topic'] or ''} {gap['description']}".strip()
-    state["passages"] = retrieve.search(curie.store, curie.llm, query, k=6)
+    state["passages"] = retrieve.search(curieosity.store, curieosity.llm, query, k=6)
     state["said"] = []
     state["gap"] = {k: gap[k] for k in ("id", "description", "correction", "topic", "why")}
     return state
 
 
-def explain(curie, state) -> str:
+def explain(curieosity, state) -> str:
     """One explanation in the loop's current style."""
     g = state["gap"]
     tag = state["tried"][-1]
@@ -55,7 +55,7 @@ def explain(curie, state) -> str:
     if material:
         parts.append(f'Study material:\n"""\n{material[:7000]}\n"""')
     for attempt in range(2):
-        v = curie.llm.json("explain", "large", [
+        v = curieosity.llm.json("explain", "large", [
             {"role": "system", "content": rem.explain_system(tag)},
             {"role": "user", "content": "\n".join(parts)}],
             max_tokens=1400, temperature=0.7 if attempt == 0 else 0.4)
@@ -64,7 +64,7 @@ def explain(curie, state) -> str:
             state["said"].append(text)
             return text
     # The JSON envelope failed twice; the teaching needn't. Ask for plain prose.
-    text = curie.llm.text("explain", "large", [
+    text = curieosity.llm.text("explain", "large", [
         {"role": "system", "content": rem.explain_system(tag)
          + "\n\nReply with the explanation as PLAIN PROSE. No JSON."},
         {"role": "user", "content": "\n".join(parts)}], max_tokens=1400, temperature=0.5).strip()
@@ -72,9 +72,9 @@ def explain(curie, state) -> str:
     return text
 
 
-def check_question(curie, state, explanation: str):
+def check_question(curieosity, state, explanation: str):
     """One question that can only be answered from `explanation`. None if none came back usable."""
-    raw = curie.llm.json("quiz", "large", [
+    raw = curieosity.llm.json("quiz", "large", [
         {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT") + rem.QUESTION_SYSTEM_SUFFIX},
         {"role": "user", "content": "Write 1 multiple-choice question at medium difficulty that checks "
                                     f'they can USE what was just explained.\n\nEXPLANATION:\n"""\n'
@@ -91,20 +91,20 @@ def check_question(curie, state, explanation: str):
     return it
 
 
-def answered(curie, state, item, chosen_index: int, quiz_id: int) -> dict:
+def answered(curieosity, state, item, chosen_index: int, quiz_id: int) -> dict:
     """Mark the check. Right: credit the gap. Wrong: move to the next style.
     -> {correct, closed, next_tag (None when exhausted), answer, explanation}"""
     correct = chosen_index == item["correct_index"]
-    curie.store.add_attempt(quiz_id, item["id"], item["options"][chosen_index], correct)
+    curieosity.store.add_attempt(quiz_id, item["id"], item["options"][chosen_index], correct)
     gid = state["gap"]["id"]
     out = {"correct": correct, "closed": False, "next_tag": None,
            "answer": item["answer"], "explanation": item.get("explanation", "")}
     if correct:
-        out["closed"] = curie.store.credit_misconception(gid)
+        out["closed"] = curieosity.store.credit_misconception(gid)
         state["status"] = "closed" if out["closed"] else "credited"
     else:
-        curie.store.bump_misconception(gid)
-        out["next_tag"] = rem.advance(state, str(curie.cfg.get("explain_style") or ""))
+        curieosity.store.bump_misconception(gid)
+        out["next_tag"] = rem.advance(state, str(curieosity.cfg.get("explain_style") or ""))
     return out
 
 

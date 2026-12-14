@@ -2,7 +2,7 @@
 
 An 8-bit pen (pink body, blue cap, white nib) slides in, crosses out the wrong
 words in the answer already on screen, writes the fix in pink right after them,
-and leaves. The crossings-out stay in scrollback: what Curie got wrong and what
+and leaves. The crossings-out stay in scrollback: what Curieosity got wrong and what
 it changed it to is the teaching moment. The ink is pink (it's about the
 answer you were given), red is kept for real failures.
 
@@ -128,7 +128,8 @@ def _pos(lines, ti, tokens):
 def animate(before: str, after: str, lines_on_screen: int, out=None) -> bool:
     """Cross out and rewrite in place. The answer must be the last thing printed,
     `lines_on_screen` lines tall. False (nothing drawn) when it can't: too big a
-    change, too tall for the screen, or no motion."""
+    change, too tall for the screen, or no motion. Otherwise the number of lines
+    the marked-up answer takes (it grows when fixes are written in)."""
     import sys
     out = out or sys.stdout
     ops, share = changes(before, after)
@@ -192,8 +193,9 @@ def animate(before: str, after: str, lines_on_screen: int, out=None) -> bool:
             lines = show((rows_nib[0] - 6 + f * 2, max(0, len(lines) - 1 - f)))
             time.sleep(0.03)
         show()
+        drawn = screen.n
         screen.keep()
-    return True
+    return max(1, drawn)            # how many lines the crossed-out answer now takes
 
 
 def static(before: str, after: str) -> list:

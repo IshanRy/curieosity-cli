@@ -1,7 +1,7 @@
 """Notebooks: a folder per subject or revision session, the way the web app has sessions.
 
-    ~/Curie/Chem paper 2/            you drop files in here (Finder, cp, `curie add`)
-    ~/Curie/Chem paper 2/generated/  Curie writes in here: every quiz, as Markdown
+    ~/Curieosity/Chem paper 2/            you drop files in here (Finder, cp, `curieosity add`)
+    ~/Curieosity/Chem paper 2/generated/  Curieosity writes in here: every quiz, as Markdown
 
 The folder is the truth. Before anything reads your notes, `sync` compares the
 folder with what the database holds for it:
@@ -11,7 +11,7 @@ folder with what the database holds for it:
   deleted file    unlinked; its passages are deleted unless another notebook has it
 
 Unchanged files cost one stat() each, so syncing before every chat message is
-cheap. Files whose bytes Curie has already read anywhere (the same PDF in two
+cheap. Files whose bytes Curieosity has already read anywhere (the same PDF in two
 notebooks) are linked, not read again.
 
 One notebook is "open" at a time, remembered in config.json. Searching, chatting
@@ -50,7 +50,7 @@ def default_name() -> str:
 
 
 def create(store, name: str = "") -> dict:
-    """Make ~/Curie/<name>/ and its generated/ folder, and register it. Reuses an existing one."""
+    """Make ~/Curieosity/<name>/ and its generated/ folder, and register it. Reuses an existing one."""
     name = _safe_name(name) or default_name()
     path = os.path.join(root(), name)
     os.makedirs(os.path.join(path, config.GENERATED), exist_ok=True)
@@ -59,7 +59,7 @@ def create(store, name: str = "") -> dict:
 
 def prune(store) -> list:
     """Notebooks whose folder was deleted: forget everything that came from them, so
-    deleting the folder really deletes your notes from Curie too. Only when the folder
+    deleting the folder really deletes your notes from Curieosity too. Only when the folder
     is gone from a place that's still there: a notebook on an unplugged drive (its
     parent folder missing too) is left alone. -> [(name, counts)]"""
     gone = []
@@ -162,10 +162,10 @@ def _files(nb_path: str) -> dict:
     return out
 
 
-def sync(curie, nb, on_event=None) -> list:
+def sync(curieosity, nb, on_event=None) -> list:
     """Bring the database in line with the notebook's folder.
     -> [{kind: added|linked|updated|removed|failed|embedded, name, ...}]"""
-    store = curie.store
+    store = curieosity.store
     events = []
 
     def emit(ev):
@@ -196,7 +196,7 @@ def sync(curie, nb, on_event=None) -> list:
         full = os.path.join(nb["path"], rel)
         t0 = time.time()
         emit({"kind": "reading", "name": rel})
-        r = library.source_for_file(curie, full, origin="notebook:" + full,
+        r = library.source_for_file(curieosity, full, origin="notebook:" + full,
                                     progress=lambda d, n, what="passages", rel=rel: emit(
                                         {"kind": "progress", "name": rel, "done": d, "total": n, "what": what}))
         if r["status"] == "failed":
@@ -218,37 +218,37 @@ def sync(curie, nb, on_event=None) -> list:
     # Pictures that couldn't be read when their file came in (a rate limit): try again.
     from . import figures
     try:
-        figures.retry_pending(curie, emit)
+        figures.retry_pending(curieosity, emit)
     except Exception:  # noqa: BLE001 — a later retry will do; never block the notebook
         pass
 
-    n = backfill_vectors(curie, nb)
+    n = backfill_vectors(curieosity, nb)
     if n:
         emit({"kind": "embedded", "name": "", "chunks": n})
     return events
 
 
-def backfill_vectors(curie, nb) -> int:
+def backfill_vectors(curieosity, nb) -> int:
     """Embed this notebook's passages that the current embedder hasn't embedded yet
     (files added before an embedder was set up, or under a different one)."""
-    model = curie.llm.embed_model()
+    model = curieosity.llm.embed_model()
     if not model:
         return 0
-    sids = sorted({f["source_id"] for f in curie.store.notebook_files(nb["id"]) if f["source_id"]})
-    rows = curie.store.chunks_missing_vectors(sids, model)
+    sids = sorted({f["source_id"] for f in curieosity.store.notebook_files(nb["id"]) if f["source_id"]})
+    rows = curieosity.store.chunks_missing_vectors(sids, model)
     done = 0
     for i in range(0, len(rows), EMBED_BATCH):
         batch = rows[i:i + EMBED_BATCH]
-        vecs = curie.llm.embed([r["text"] for r in batch])
+        vecs = curieosity.llm.embed([r["text"] for r in batch])
         if not vecs or len(vecs) != len(batch):
             break
-        curie.store.set_vectors([(r["id"], v) for r, v in zip(batch, vecs)], model)
+        curieosity.store.set_vectors([(r["id"], v) for r, v in zip(batch, vecs)], model)
         done += len(batch)
     return done
 
 
 def import_paths(nb, paths) -> list:
-    """Copy files or folders into the notebook (what `curie add` does now). -> [(src, dest|None, why)]"""
+    """Copy files or folders into the notebook (what `curieosity add` does now). -> [(src, dest|None, why)]"""
     out = []
     for p in paths:
         src = os.path.abspath(os.path.expanduser(p))
@@ -273,7 +273,7 @@ def import_paths(nb, paths) -> list:
     return out
 
 
-# ── what Curie makes ─────────────────────────────────────────────────────────
+# ── what Curieosity makes ─────────────────────────────────────────────────────────
 def generated_dir(nb) -> str:
     d = os.path.join(nb["path"], config.GENERATED)
     os.makedirs(d, exist_ok=True)
