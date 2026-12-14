@@ -363,6 +363,10 @@ class Store:
         self._x("UPDATE sessions SET updated_at = ?, title = CASE WHEN title = '' THEN ? ELSE title END "
                 "WHERE id = ?", (now, content[:60] if role == "user" else "", session_id))
 
+    def messages(self, session_id):
+        return self._all("SELECT role, content, meta, created_at FROM messages WHERE session_id = ? "
+                         "ORDER BY id", (session_id,))
+
     def recent_messages(self, session_id, limit=6):
         rows = self._all("SELECT role, content FROM messages WHERE session_id = ? "
                          "ORDER BY id DESC LIMIT ?", (session_id, limit))

@@ -286,7 +286,9 @@ class Curieosity:
                                    {"sources": out["sources"], "skill": out["skill"]})
         out["trace"] = self.llm.trace[start:]
         from . import tracefile
-        out["trace_file"] = tracefile.save(self.llm, "ask", message=message,
+        out["trace_file"] = tracefile.save(self.llm, "ask", message=message, session_id=sid,
+                                           history=[{"role": m["role"], "content": m["content"]}
+                                                    for m in recent],
                                            pipeline=self.last_pipeline, answer=out.get("answer", ""))
         return out
 

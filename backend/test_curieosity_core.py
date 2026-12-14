@@ -1056,4 +1056,20 @@ print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))
     sys.exit(1)
+# ── the trace viewer's steps ───────────────────────────────────────────────
+from curieosity_core import traceview, tracefile as _tf  # noqa: E402
+_r1 = c.ask("what is osmosis?")
+_r2 = c.ask("and why does it matter for plants?", _r1["session_id"])
+_, _td = _tf.load(_r2["trace_file"])
+_st = traceview.steps(_td)
+_names = [x["name"] for x in _st]
+check("a trace becomes steps in order: you, route, find, write, …, shown",
+      _names[0] == "you" and "route" in _names and "find" in _names and "write" in _names
+      and _names.index("find") < _names.index("write") and _names[-1] == "shown")
+_w = _st[_names.index("write")]
+check("the write step shows the chat history it was sent, apart from the system prompt",
+      any(t.startswith("Chat history") and "what is osmosis?" in b for t, _, b in _w["sections"])
+      and any(t == "System prompt" for t, _, _b in _w["sections"]))
+check("the turn's own history is saved in the trace", len(_td.get("history") or []) == 2)
+check("without a terminal the viewer steps aside for the text report", traceview.trace("1") is False)
 print("all passed (curieosity_core)")

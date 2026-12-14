@@ -553,7 +553,7 @@ def _show_turn(c, r, debug, tv=None):
     n = len(tracefile.pipeline_flags(c.last_pipeline or {})) + sum(
         len(tracefile.call_flags(x)) for x in r.get("trace") or [])
     if n:
-        print(look.fg("dim", f"⚑ {n} thing{'s' if n != 1 else ''} looked off in that turn — `curieosity trace` to see"))
+        print(look.fg("dim", f"⚑ {n} thing{'s' if n != 1 else ''} looked off in that turn — /trace to see"))
     return r.get("action")
 
 
@@ -709,6 +709,16 @@ def cmd_chat(a):
         if word == "/update":
             main(["update"])
             continue
+        if word == "/history":
+            from . import traceview
+            back = traceview.history(c.store)
+            if back:
+                sid = back
+                for m in c.store.recent_messages(sid, limit=2):
+                    who = "you" if m["role"] == "user" else "cu"
+                    print(dim(f"  {who}: " + " ".join(str(m["content"]).split())[:100]))
+                print(dim("continuing that conversation — ask away"))
+            continue
         if word == "/new":
             sid = c.store.new_session()
             print(dim("new conversation"))
@@ -802,7 +812,8 @@ SLASH = [
     ("/new", "", "start a fresh conversation"),
     ("/steps", "", "show or hide the live steps"),
     ("/debug", "", "show every model call"),
-    ("/trace", "", "the last answer, step by step"),
+    ("/trace", "[n]", "how the last answer was made, step by step"),
+    ("/history", "", "your past conversations; read or continue one"),
     ("/doctor", "", "check everything works"),
     ("/setup", "", "change models or API keys"),
     ("/home", "", "the menu screen"),
@@ -811,7 +822,7 @@ SLASH = [
     ("/exit", "", "quit (or back to the menu, if you came from it)"),
 ]
 # Words that are commands even without the "/" when sent on their own.
-_BARE = {"doctor", "trace", "setup", "update", "help", "exit", "quit", "home", "menu", "notebooks",
+_BARE = {"doctor", "trace", "history", "setup", "update", "help", "exit", "quit", "home", "menu", "notebooks",
          "sources", "folder", "gaps", "next", "review"}
 # Commands chat runs exactly as the terminal does: /plan today == curieosity plan today
 _SLASH_RUNS = {"/plan": "plan", "/diagnostic": "diagnostic", "/flashcards": "flashcards", "/fix": "fix",
@@ -1400,6 +1411,9 @@ def cmd_trace(a):
     if a.which == "folder":
         print(tracefile.folder())
         return
+    from . import traceview
+    if a.call is None and not a.full and traceview.trace(a.which or "1"):
+        return                                   # the full-screen viewer did it
     try:
         path, data = tracefile.load(a.which or "1")
     except (FileNotFoundError, ValueError) as e:
