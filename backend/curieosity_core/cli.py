@@ -601,8 +601,9 @@ def cmd_chat(a):
             print(ln)
     print(dim(f"Curieosity · {nb['name']} — ask anything about the notes in this notebook.\n"
               "  Just type. Say \"quiz me on X\" or \"make flashcards\" and it does it.\n"
-              "  / on its own lists every command (Tab completes them) · /exit goes back"))
-    _chat_completion()
+              "  Type / to see every command · /exit goes back"))
+    from .prompt import Prompt
+    line = Prompt(("cu > ", bold("cu > ")), SLASH, style=_MENU_STYLE)
     pending = getattr(a, "start", None)
     while True:
         if pending:
@@ -610,66 +611,77 @@ def cmd_chat(a):
             print(bold("\ncu > ") + msg)
         else:
             try:
-                msg = input(_PROMPT).strip()
+                msg = line.read().strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 return
         if not msg:
             continue
         if msg == "/" or msg in ("/help", "/?"):
-            i = menu.pick([(cmd, what) for cmd, what in _SLASH], title="", style=_MENU_STYLE)
-            if i is None:
-                continue
-            cmd = _SLASH[i][0].split()[0]
-            if cmd in ("/quiz", "/flashcards", "/fix", "/web", "/check"):
-                more = _ask_input(dim(f"  {cmd}") + dim(" (topic, or Enter for everything)" if cmd != "/web"
-                                                         else " what to search for")).strip()
-                msg = f"{cmd} {more}".strip()
-            else:
-                msg = cmd
-        if msg in ("/menu", "/home"):
+            _slash_help()
+            continue
+        word, rest = (msg.split(None, 1) + [""])[:2] if msg.startswith("/") else ("", "")
+        if word in ("/menu", "/home", "/exit", "/quit", "/q"):
             return
-        if msg in ("/exit", "/quit", "/q"):
-            return
-        if msg == "/new":
+        if word == "/new":
             sid = c.store.new_session()
             print(dim("new conversation"))
             continue
-        if msg == "/steps":
+        if word == "/steps":
             view = _watch(c, quiet=view is not None)
             print(dim(f"steps {'on' if view else 'off'}"))
             continue
-        if msg == "/debug":
+        if word == "/debug":
             debug = not debug
             print(dim(f"debug {'on' if debug else 'off'}"))
             continue
-        if msg == "/gaps":
+        if word == "/gaps":
             _gaps(c.store, False)
             continue
-        if msg == "/sources":
-            cmd_sources(argparse.Namespace())
+        if word == "/quiz":
+            _quiz(c, rest.strip(), 5, "medium", debug)
             continue
-        if msg.startswith("/quiz"):
-            _quiz(c, msg[5:].strip(), 5, "medium", debug)
+        if word == "/web":
+            if not rest.strip():
+                print(dim("what to search for? e.g. /web osmosis in plant cells"))
+                continue
+            _web(c, rest.strip(), add=2)
             continue
-        if msg.startswith("/web"):
-            _web(c, msg[4:].strip(), add=2)
-            continue
-        word = msg.split()[0][1:] if msg.startswith("/") else ""
-        if word in _CHAT_COMMANDS:
+        if word in _SLASH_RUNS:
             import shlex
+            sub = _SLASH_RUNS[word]
             try:
-                args = shlex.split(msg[1:])
+                args = shlex.split(rest)
             except ValueError:
-                args = msg[1:].split()
+                args = rest.split()
+            if word in ("/open", "/create", "/add", "/search") and not args:
+                need = [x for x in SLASH if x[0] == word][0][1]
+                print(dim(f"{word} needs {need.strip('<>')} after it, e.g. {word} " + {
+                    "/open": "Chem", "/create": '"Chem paper 2"', "/add": "~/Downloads/notes.pdf",
+                    "/search": "what is osmosis"}[word]))
+                continue
+            if word == "/search":
+                args = [" ".join(args)]
+            # only the commands that make model calls take --quiet
+            quiet = ["--quiet"] if not view and sub in ("plan", "diagnostic", "flashcards", "fix",
+                                                         "review", "check") else []
             try:
-                main(args + ([] if view or word == "next" else ["--quiet"]))
+                main([sub] + args + quiet)
             except SystemExit as e:
                 if e.code not in (None, 0):
                     print(red(str(e.code)))
+            if sub in ("open", "new", "setup", "add"):
+                # Another notebook, new files or new models: pick them up from here on.
+                c = _curieosity()
+                nb = _notebook(c)
+                sid = c.store.new_session()
+                view = _watch(c, quiet=view is None)
             continue
         if msg.startswith("/"):
-            print(dim("unknown command — the list is at the top of the chat"))
+            from .prompt import matches
+            close = matches(word[1:], SLASH)[:3]
+            print(dim(f"no command {word}" + (" — did you mean " + ", ".join(x[0] for x, _ in close) + "?"
+                                               if close else " — type / to see them all")))
             continue
         if os.path.isdir(nb["path"]):
             _sync(c, nb)                 # files dropped in mid-chat count from this message on
@@ -677,41 +689,50 @@ def cmd_chat(a):
         _run_action(c, _show_turn(c, r, debug, tv), debug)
 
 
-_SLASH = [("/quiz [topic]", "a 5-question quiz"), ("/flashcards [topic]", "flashcards, reviewed here"),
-          ("/plan", "your study plan"), ("/plan today", "just today's blocks"),
-          ("/diagnostic", "one question per topic, then a plan"), ("/next", "what to do now"),
-          ("/gaps", "your open misconceptions"), ("/fix [id]", "re-learn a gap"),
-          ("/review", "today's mistakes, explained"), ("/web <query>", "search the web, add pages"),
-          ("/sources", "what's in this notebook"), ("/check [topic]", "read your notes for mistakes"), ("/new", "start a fresh conversation"),
-          ("/steps", "show or hide the live steps"), ("/debug", "show every model call"),
-          ("/exit", "back to the home screen")]
-_MENU_STYLE = {"bold": bold, "dim": dim, "accent": lambda x: look.fg("blue", x)}
-# Colour codes in a readline prompt must sit between \001 and \002, or the
-# cursor lands in the wrong place when you edit a long line.
-_PROMPT = "\n\001\x1b[1m\002cu > \001\x1b[0m\002" if _TTY else "\ncu > "
-
-
-def _chat_completion():
-    """Tab completes slash commands in chat, where readline exists (macOS, Linux)."""
-    try:
-        import readline
-    except ImportError:
-        return
-    words = sorted({w.split()[0] for w, _ in _SLASH} | {"/menu", "/help"})
-
-    def complete(text, state):
-        hits = [w + " " for w in words if w.startswith(text)] if text.startswith("/") else []
-        return hits[state] if state < len(hits) else None
-    readline.set_completer(complete)
-    readline.set_completer_delims(" ")
-    if "libedit" in (readline.__doc__ or ""):
-        readline.parse_and_bind("bind ^I rl_complete")       # macOS's readline
-    else:
-        readline.parse_and_bind("tab: complete")
-
-
+# Every command chat knows: (name, what goes after it, what it does). The list
+# that opens under the prompt when you type "/" is this, filtered as you type.
+SLASH = [
+    ("/quiz", "[topic]", "a 5-question quiz"),
+    ("/flashcards", "[topic]", "flashcards, reviewed here"),
+    ("/plan", "[today|new|done <n>]", "your study plan"),
+    ("/next", "", "what to do now"),
+    ("/diagnostic", "", "one question per topic, then a plan"),
+    ("/gaps", "", "your open misconceptions"),
+    ("/fix", "[id]", "re-learn a gap"),
+    ("/review", "", "today's mistakes, explained"),
+    ("/check", "[topic]", "read your notes for mistakes"),
+    ("/add", "<file or folder>", "add notes to this notebook"),
+    ("/sources", "", "what's in this notebook"),
+    ("/search", "<question>", "the passages a question would use"),
+    ("/web", "<query>", "search the web, add pages"),
+    ("/notebooks", "", "list your notebooks"),
+    ("/open", "<notebook>", "switch to another notebook"),
+    ("/create", "<name>", "make a new notebook and switch to it"),
+    ("/folder", "", "where this notebook's files are"),
+    ("/new", "", "start a fresh conversation"),
+    ("/steps", "", "show or hide the live steps"),
+    ("/debug", "", "show every model call"),
+    ("/trace", "", "the last answer, step by step"),
+    ("/doctor", "", "check everything works"),
+    ("/setup", "", "change models or API keys"),
+    ("/help", "", "list every command"),
+    ("/exit", "", "back to the home screen"),
+]
 # Commands chat runs exactly as the terminal does: /plan today == curieosity plan today
-_CHAT_COMMANDS = ("plan", "diagnostic", "flashcards", "fix", "review", "next", "check")
+_SLASH_RUNS = {"/plan": "plan", "/diagnostic": "diagnostic", "/flashcards": "flashcards", "/fix": "fix",
+               "/review": "review", "/next": "next", "/check": "check", "/add": "add",
+               "/sources": "sources", "/search": "search", "/notebooks": "notebooks", "/open": "open",
+               "/create": "new", "/folder": "folder", "/trace": "trace", "/doctor": "doctor",
+               "/setup": "setup"}
+_MENU_STYLE = {"bold": bold, "dim": dim, "accent": lambda x: look.fg("blue", x)}
+
+
+def _slash_help():
+    w = max(len(n + (" " + a if a else "")) for n, a, _ in SLASH)
+    print()
+    for n, a, what in SLASH:
+        label = n + (" " + a if a else "")
+        print("  " + bold(n) + (" " + dim(a) if a else "") + " " * (w - len(label) + 2) + dim(what))
 
 
 # ── quizzes ─────────────────────────────────────────────────────────────────

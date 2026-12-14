@@ -48,8 +48,11 @@ hidden behind it.
 - **Study plan**: pick a block of today's plan to start it (a lesson in chat, a quiz,
   flashcards), then tick it off.
 - **Gaps**: pick one to re-learn it or close it.
-- **In chat**: just type, including "quiz me on bonding" or "make flashcards". A `/`
-  on its own lists every command; Tab completes them; `/exit` goes back home.
+- **In chat**: just type, including "quiz me on bonding" or "make flashcards". Type `/` and
+  every command opens under the prompt; keep typing to narrow it down (fuzzy: `/fc` finds
+  `/flashcards`, `/mist` finds the ones about mistakes). ↑↓ choose, Tab fills it in, Enter
+  runs it, Esc hides the list. `/add`, `/open`, `/create`, `/doctor` and `/setup` work from
+  chat too, so you rarely need to leave it. `/exit` goes back home.
 
 `CURIEOSITY_PLAIN=1` swaps the arrow menus for numbered lists (for screen readers or odd terminals).
 

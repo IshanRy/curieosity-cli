@@ -710,6 +710,24 @@ out = run("next").stdout
 check("curieosity next suggests something to do", "1." in out and "curieosity " in out)
 out = feed("chat", stdin="/plan today\n/next\n/exit\n").stdout
 check("plan and next work as slash commands in chat", "curieosity " in out and "1." in out)
+from curieosity_core.prompt import matches as _slash_matches  # noqa: E402
+from curieosity_core.cli import SLASH  # noqa: E402
+
+
+def _top(q):
+    m = _slash_matches(q, SLASH)
+    return m[0][0][0] if m else None
+
+
+check("the slash list filters fuzzily", _top("fc") == "/flashcards" and _top("qz") == "/quiz"
+      and _top("nxt") == "/next" and _top("diag") == "/diagnostic" and _top("") == "/quiz")
+check("a prefix beats letters scattered through another command", _top("s") == "/sources"
+      and _top("se") == "/search" and _top("fo") == "/folder")
+check("words in what a command does count too", _top("mistakes") in ("/review", "/check")
+      and _top("zzz") is None)
+out = feed("chat", stdin="/notebooks\n/sources\n/zzz\n/nxt\n/open\n/help\n/exit\n").stdout
+check("the new slash commands run in chat", "/flashcards" in out and "no command /zzz" in out
+      and "/open needs notebook after it" in out and "did you mean /next" in out)
 
 # a file that failed is retried once the reader has been improved
 open(os.path.join(bio, "broken.pdf"), "wb").write(b"%PDF-1.4 not really a pdf")
