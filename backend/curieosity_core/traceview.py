@@ -247,6 +247,10 @@ class _Screen:
         return ch.decode("utf-8", "ignore")
 
 
+class _Close(Exception):
+    """q or Ctrl+C anywhere: leave the whole viewer, not just this level."""
+
+
 def _pad(s, w):
     return s + " " * max(0, w - _w(s))
 
@@ -277,8 +281,8 @@ def _list(scr, title, sub, rows, hint, start=0, extra_keys=""):
             cur = max(0, cur - room)
         elif k in ("enter", "right", "l") and rows:
             return cur, "enter"
-        elif k in ("q", "quit"):
-            return None, "quit"
+        elif k in ("q", "Q", "quit"):
+            raise _Close
         elif k in ("back", "left", "h"):
             return None, "back"
         elif k and k in extra_keys:
@@ -302,7 +306,7 @@ def _page(scr, title, text):
             lines.append(paint(ln))
         end = min(len(body), top + room)
         lines = (lines + [""] * H)[:H - 1] + [look.fg("dim", _clip(
-            f"lines {top + 1}–{end} of {len(body)} · ↑↓ scroll · space/b page · g/G top/end · q back", W - 1))]
+            f"lines {top + 1}–{end} of {len(body)} · ↑↓ scroll · space/b page · Esc back · q close", W - 1))]
         scr.draw(lines)
         k = scr.key()
         if k in ("down", "j", "enter"):
@@ -317,7 +321,9 @@ def _page(scr, title, text):
             top = 0
         elif k in ("G", "end"):
             top = len(body)
-        elif k in ("q", "back", "left", "h", "quit"):
+        elif k in ("q", "Q", "quit"):
+            raise _Close
+        elif k in ("back", "left", "h"):
             return
 
 
@@ -336,31 +342,38 @@ def trace(which="1") -> bool:
         return False
     n = int(which) if str(which).isdigit() else 1
     with _Screen() as scr:
-        while True:
-            try:
-                path, data = tracefile.load(str(n))
-            except (FileNotFoundError, ValueError) as e:
-                _page(scr, "No trace", str(e).replace("curieosity trace", "/trace")
-                      .replace('curieosity ask "what is half-life?"', "a question"))
-                return True
-            st = steps(data)
-            total = len(tracefile.recent(tracefile.KEEP))
-            nflags = sum(len(s["flags"]) for s in st)
-            title = (f"Trace {n} of {total} · {data.get('label')} · {data.get('at')}"
-                     + (f" · ⚑ {nflags} thing{'s' if nflags != 1 else ''} to look at" if nflags else " · all clean"))
-            sub = ("“" + _short(data.get("message"), 90) + "”") if data.get("message") else os.path.basename(path)
-            i, k = _list(scr, title, sub, [_step_row(s) for s in st],
-                         "↑↓ choose · Enter open · [ ] older / newer · q close", extra_keys="[]")
-            if k == "quit" or (k == "back" and i is None):
-                return True
-            if k == "[":
-                n = min(total, n + 1)
-                continue
-            if k == "]":
-                n = max(1, n - 1)
-                continue
-            if k == "enter" and i is not None:
-                _open_step(scr, st[i])
+        try:
+            return _trace_loop(scr, n)
+        except _Close:
+            return True
+
+
+def _trace_loop(scr, n):
+    while True:
+        try:
+            path, data = tracefile.load(str(n))
+        except (FileNotFoundError, ValueError) as e:
+            _page(scr, "No trace", str(e).replace("curieosity trace", "/trace")
+                  .replace('curieosity ask "what is half-life?"', "a question"))
+            return True
+        st = steps(data)
+        total = len(tracefile.recent(tracefile.KEEP))
+        nflags = sum(len(s["flags"]) for s in st)
+        title = (f"Trace {n} of {total} · {data.get('label')} · {data.get('at')}"
+                 + (f" · ⚑ {nflags} thing{'s' if nflags != 1 else ''} to look at" if nflags else " · all clean"))
+        sub = ("“" + _short(data.get("message"), 90) + "”") if data.get("message") else os.path.basename(path)
+        i, k = _list(scr, title, sub, [_step_row(s) for s in st],
+                     "↑↓ choose · Enter open · [ ] older / newer · q or Esc close", extra_keys="[]")
+        if k == "quit" or (k == "back" and i is None):
+            return True
+        if k == "[":
+            n = min(total, n + 1)
+            continue
+        if k == "]":
+            n = max(1, n - 1)
+            continue
+        if k == "enter" and i is not None:
+            _open_step(scr, st[i])
 
 
 def _open_step(scr, st):
@@ -371,7 +384,7 @@ def _open_step(scr, st):
                  else str) for t, d, _ in secs]
         head = f"{st['name']}  {st['where']}"
         sub = "  ".join(x for x in (st["stats"], st["secs"], st["summary"]) if x)
-        i, k = _list(scr, head, sub, rows, "↑↓ choose · Enter read · ← back · q back", start=cur)
+        i, k = _list(scr, head, sub, rows, "↑↓ choose · Enter read · Esc back · q close", start=cur)
         if i is None:
             return
         cur = i
@@ -390,25 +403,32 @@ def history(store) -> int | None:
         return None
     names = {nb["id"]: nb["name"] for nb in store.notebooks()}
     with _Screen() as scr:
-        cur = 0
-        while True:
-            rows = []
-            for r in rows_db:
-                when = time.strftime("%d %b %H:%M", time.localtime(r["updated_at"] or r["created_at"] or 0))
-                nb = names.get(r["notebook_id"], "")
-                rows.append((f"{when}  {_pad(_clip(nb, 14), 15)}{r['n']:>3} msgs  {r['title'] or '(untitled)'}",
-                             str))
-            i, k = _list(scr, "Your conversations", f"{len(rows_db)} saved · newest first", rows,
-                         "↑↓ choose · Enter read · c continue it · q close", start=cur, extra_keys="c")
-            if i is None:
-                return None
-            cur = i
-            if k == "c":
-                return rows_db[i]["id"]
-            msgs = store.messages(rows_db[i]["id"])
-            text = []
-            for m in msgs:
-                who = "You" if m["role"] == "user" else "Curieosity"
-                when = time.strftime("%H:%M", time.localtime(m["created_at"] or 0))
-                text.append(f"── {who} · {when} ──\n{m['content']}\n")
-            _page(scr, rows_db[i]["title"] or "Conversation", "\n".join(text) or "(empty)")
+        try:
+            return _history_loop(scr, store, rows_db, names)
+        except _Close:
+            return None
+
+
+def _history_loop(scr, store, rows_db, names):
+    cur = 0
+    while True:
+        rows = []
+        for r in rows_db:
+            when = time.strftime("%d %b %H:%M", time.localtime(r["updated_at"] or r["created_at"] or 0))
+            nb = names.get(r["notebook_id"], "")
+            rows.append((f"{when}  {_pad(_clip(nb, 14), 15)}{r['n']:>3} msgs  {r['title'] or '(untitled)'}",
+                         str))
+        i, k = _list(scr, "Your conversations", f"{len(rows_db)} saved · newest first", rows,
+                     "↑↓ choose · Enter read · c continue it · q or Esc close", start=cur, extra_keys="c")
+        if i is None:
+            return None
+        cur = i
+        if k == "c":
+            return rows_db[i]["id"]
+        msgs = store.messages(rows_db[i]["id"])
+        text = []
+        for m in msgs:
+            who = "You" if m["role"] == "user" else "Curieosity"
+            when = time.strftime("%H:%M", time.localtime(m["created_at"] or 0))
+            text.append(f"── {who} · {when} ──\n{m['content']}\n")
+        _page(scr, rows_db[i]["title"] or "Conversation", "\n".join(text) or "(empty)")
