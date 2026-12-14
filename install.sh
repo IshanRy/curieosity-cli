@@ -3,6 +3,13 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/IshanRy/curie-cli/main/install.sh | bash
 #
+# or, from a clone (the way while the repository is private; it uses your own git login):
+#
+#   git clone https://github.com/IshanRy/curie-cli ~/curieosity-src && bash ~/curieosity-src/install.sh
+#
+# Run from a clone, it installs that clone's branch (pulling first). Afterwards
+# `curieosity update` does this again, and `curieosity uninstall` removes it.
+#
 # What it does, so you can check before piping it into bash:
 #   1. installs uv (https://docs.astral.sh/uv) if you don't have it — a Python
 #      package manager that also fetches a suitable Python, so it doesn't matter
@@ -17,11 +24,23 @@
 #   CURIEOSITY_REPO    where to install from   (default: https://github.com/IshanRy/curie-cli)
 #   CURIEOSITY_REF     branch, tag or commit   (default: main)
 #   CURIEOSITY_PYTHON  Python version for uv   (default: 3.12)
-# Update: run it again.   Remove: uv tool uninstall curieosity-cli
+# Update: curieosity update (or run this again).   Remove: curieosity uninstall
 set -euo pipefail
 
-REPO="${CURIEOSITY_REPO:-https://github.com/IshanRy/curie-cli}"
-REF="${CURIEOSITY_REF:-main}"
+# Run from a clone (not piped from curl)? Then install that clone, at its own branch.
+HERE=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  d="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  [ -f "$d/pyproject.toml" ] && [ -d "$d/.git" ] && HERE="$d"
+fi
+if [ -n "$HERE" ] && [ -z "${CURIEOSITY_REPO:-}" ]; then
+  git -C "$HERE" pull --ff-only -q 2>/dev/null || true      # up to date first (fine if offline)
+  REPO="file://$HERE"
+  REF="${CURIEOSITY_REF:-$(git -C "$HERE" rev-parse --abbrev-ref HEAD)}"
+else
+  REPO="${CURIEOSITY_REPO:-https://github.com/IshanRy/curie-cli}"
+  REF="${CURIEOSITY_REF:-main}"
+fi
 PY="${CURIEOSITY_PYTHON:-3.12}"
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
@@ -54,6 +73,9 @@ uv tool update-shell >/dev/null 2>&1 || true
 # It used to be called Curie (the `curie` command, package curie-cli): take the old one away.
 # Your notes and settings are not touched; Curieosity picks them up from ~/Curie and ~/.curie.
 uv tool uninstall curie-cli >/dev/null 2>&1 || true
+# Remember where this came from, for `curieosity update`.
+STATE="${CURIEOSITY_HOME:-$HOME/.curieosity}"
+mkdir -p "$STATE" && printf '%s\n%s\n%s\n' "${HERE:-}" "$REPO" "$REF" > "$STATE/install-source"
 
 echo
 bold "Curieosity is installed."

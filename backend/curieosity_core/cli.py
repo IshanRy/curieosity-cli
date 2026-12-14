@@ -154,6 +154,104 @@ def cmd_setup(a):
     setupmod.run(sys.modules[__name__])
 
 
+# ── update / uninstall ──────────────────────────────────────────────────────
+def _install_source():
+    """(clone folder, repo, ref) that install.sh recorded, or Nones."""
+    try:
+        with open(os.path.join(config.HOME, "install-source"), encoding="utf-8") as f:
+            here, repo, ref = (f.read().split("\n") + ["", "", ""])[:3]
+        return here.strip() or None, repo.strip() or None, ref.strip() or None
+    except OSError:
+        return None, None, None
+
+
+def cmd_update(a):
+    import subprocess
+    here, repo, ref = _install_source()
+    if here and os.path.isfile(os.path.join(here, "install.sh")):
+        print(dim(f"updating from {here}…"))
+        sys.exit(subprocess.call(["bash", os.path.join(here, "install.sh")]))
+    import shutil
+    if not shutil.which("uv"):
+        sys.exit("Can't tell how Curieosity was installed. Run install.sh again from your clone.")
+    repo = repo or "https://github.com/IshanRy/curie-cli"
+    src = f"git+{repo}@{ref or 'main'}"
+    print(dim(f"updating from {repo} @ {ref or 'main'}…"))
+    rc = subprocess.call(["uv", "tool", "install", "--force", f"curieosity-cli[embed] @ {src}"])
+    if rc:
+        rc = subprocess.call(["uv", "tool", "install", "--force", f"curieosity-cli @ {src}"])
+    sys.exit(rc)
+
+
+def _data_paths(c):
+    """Everything Curieosity keeps: the notebook folders it knows (your files in them
+    included), its own files in its data folder, and the folders the old name used.
+    Only these, never a whole folder a setting pointed somewhere else."""
+    roots = [os.path.realpath(r) for r in (config.NOTEBOOKS_DIR, os.path.expanduser("~/Curie"),
+                                            os.path.expanduser("~/Curieosity"))]
+    paths = [nb["path"] for nb in c.store.notebooks() if os.path.isdir(nb["path"])
+             and any(os.path.realpath(nb["path"]).startswith(r + os.sep) for r in roots)]
+    for f in ("config.json", "curieosity.db", "curieosity.db-wal", "curieosity.db-shm", "curie.db",
+              "models", "traces", "install-source"):
+        if os.path.exists(os.path.join(config.HOME, f)):
+            paths.append(os.path.join(config.HOME, f))
+    for old in ("~/.curie", "~/Curie"):
+        old = os.path.expanduser(old)
+        if os.path.isdir(old) and old not in paths:
+            paths.append(old)
+    return paths
+
+
+def cmd_uninstall(a):
+    import shutil
+    import subprocess
+    here, _, _ = _install_source()
+    print(bold("Uninstall Curieosity"))
+    i = menu.pick([("Remove the app, keep my notes and settings", "reinstall later and carry on"),
+                   ("Remove the app AND delete everything", "notebooks and the files in them, chats, "
+                                                          "quizzes, gaps, settings, API keys"),
+                   ("Cancel", "")], style=_MENU_STYLE) if not a.everything else 1
+    if i not in (0, 1):
+        print(dim("Nothing removed."))
+        return
+    if i == 1:
+        c = _curieosity(need_model=False)
+        paths = _data_paths(c)
+        c.store.db.close()
+        print("\nThis deletes, for good:")
+        for p in paths:
+            print("  " + p)
+        if not a.yes and _ask_input(red("\nType delete to confirm"), "", eof="") != "delete":
+            print(dim("Nothing removed."))
+            return
+        for p in paths:
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        for d in (config.HOME, config.NOTEBOOKS_DIR):    # the folders themselves, once empty
+            try:
+                junk = os.path.join(d, ".DS_Store")
+                if os.path.exists(junk):
+                    os.remove(junk)
+                os.rmdir(d)
+            except OSError:
+                pass
+        print(green("✓ Your data is deleted."))
+    if shutil.which("uv"):
+        for tool in ("curieosity-cli", "curie-cli"):
+            subprocess.call(["uv", "tool", "uninstall", tool], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+        print(green("✓ The app is removed.") + dim("  (open a new terminal for it to disappear from this one)"))
+    else:
+        print(yellow("uv isn't on this PATH, so remove the app yourself: uv tool uninstall curieosity-cli"))
+    if here and os.path.isdir(here):
+        print(dim(f"The copy it was installed from is still at {here}. To remove that too: rm -rf \"{here}\""))
+
+
 # ── doctor ──────────────────────────────────────────────────────────────────
 def cmd_doctor(a):
     import prompts
@@ -1543,6 +1641,12 @@ def main(argv=None):
     s.add_argument("--web-url")
     s.add_argument("--web-key")
     s.set_defaults(fn=cmd_setup)
+
+    sub.add_parser("update", help="update Curieosity to the latest version").set_defaults(fn=cmd_update)
+    s = sub.add_parser("uninstall", help="remove Curieosity (and, if you choose, all your data)")
+    s.add_argument("--everything", action="store_true", help="also delete all notebooks, notes and settings")
+    s.add_argument("--yes", action="store_true", help="don't ask to confirm (with --everything)")
+    s.set_defaults(fn=cmd_uninstall)
 
     s = sub.add_parser("doctor", help="check that everything is working")
     s.add_argument("--retry-embedder", action="store_true",

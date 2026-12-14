@@ -38,11 +38,18 @@ def _home() -> str:
     if os.environ.get("CURIEOSITY_HOME"):
         return os.path.expanduser(os.environ["CURIEOSITY_HOME"])
     new, old = os.path.expanduser("~/.curieosity"), os.path.expanduser("~/.curie")
-    if not os.path.exists(new) and os.path.isdir(old):
+    empty = not any(os.path.exists(os.path.join(new, f)) for f in ("config.json", "curieosity.db"))
+    if os.path.isdir(old) and (not os.path.exists(new) or empty):
         try:
-            os.rename(old, new)
+            if not os.path.exists(new):
+                os.rename(old, new)
+            else:                       # made already (install.sh notes where it came from): move in
+                for f in os.listdir(old):
+                    if not os.path.exists(os.path.join(new, f)):
+                        os.rename(os.path.join(old, f), os.path.join(new, f))
+                os.rmdir(old)
         except OSError:
-            return old
+            return old if not os.path.exists(os.path.join(new, "curieosity.db")) else new
     if (os.path.exists(os.path.join(new, "curie.db"))          # the database had the old name too
             and not os.path.exists(os.path.join(new, "curieosity.db"))):
         for ext in ("", "-wal", "-shm"):
