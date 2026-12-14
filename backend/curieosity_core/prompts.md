@@ -2460,16 +2460,48 @@ object needs a force to keep moving". The correction is written the same way.
 ## _CLI_SAME_GAP
 
 Asked when a new wrong idea is close to gaps already on record but not close enough
-to be sure. Same underlying misconception = count it again, not file it twice.
+to be sure. Same underlying misconception = count it again, not file it twice. A
+wrong "same" is worse than a wrong "different": a duplicate gap is a little clutter,
+a false merge makes a real misconception disappear into another one. So: strict,
+and NONE when unsure.
 
 ````
-A student has just shown a wrong idea. Below it are wrong ideas already on record for them.
-Is the new one the SAME underlying misconception as one of them: the same wrong principle, even if
-it's worded differently or came up in a different example? A related but different mistake is not
-the same (thinking heavier objects fall faster is not the same as thinking objects need a force to
-keep moving).
+A student has just shown a wrong idea (NEW). Below it are wrong ideas already on record for them.
 
-Reply with only the number in brackets of the one that is the same, or NONE.
+Is NEW the SAME misconception as one on record: the same wrong belief about the same thing, so that
+correcting one would automatically correct the other? Different wording, or a different example of the
+same wrong principle, still counts as the same ("heavier things fall faster" / "a heavy ball lands
+before a light one when both are dropped").
+
+NOT the same:
+- two different wrong ideas that happen to be about one topic ("plants get their mass from the soil" /
+  "photosynthesis only happens in the leaves' surface cells" are both about plants, but they are
+  different beliefs)
+- a related mistake ("heavier objects fall faster" is not "objects need a force to keep moving")
+- one being a broader or narrower version of the other
+
+If you are not sure, they are not the same. Reply with only the number in brackets of the one that is
+the same, or NONE.
+````
+
+## _CLI_GAP_CREDIT
+
+A quiz question was answered RIGHT. Which open gaps does that count towards closing?
+Only the ones a correct answer actually disproves: being right about a neighbouring
+fact on the same topic says nothing about the gap. Counting too eagerly closes gaps
+the student still has, so this is strict too.
+
+````
+A student just answered a quiz question correctly. Below are misconceptions on record for them.
+
+For each misconception, decide: does answering THIS question correctly show the student no longer holds
+it? That is only true when the right answer to this question directly contradicts the misconception, so
+someone still believing it would very likely have got this question wrong.
+
+Not enough: the question being on the same topic, or about a related fact that the misconception doesn't
+touch.
+
+Output ONLY JSON: {"same": [numbers of the misconceptions this answer disproves]}. Empty list if none.
 ````
 
 ## _CLI_NOTES_CHECK

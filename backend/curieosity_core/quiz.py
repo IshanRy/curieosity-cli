@@ -166,7 +166,10 @@ def mark(curieosity, quiz_id: int, item: dict, chosen_index: int) -> dict:
     curieosity.store.add_attempt(quiz_id, item["id"], chosen, correct)
     out = {"correct": correct, "answer": item["answer"], "explanation": item.get("explanation", ""),
            "gap": None, "why": "", "closed": []}
-    about = f"{item.get('topic') or item.get('description', '')} {item['question']}"
+    # What a right answer shows: the question AND its right answer (the question alone
+    # can't say which wrong idea it rules out).
+    about = (f"Topic: {item.get('topic') or item.get('description', '')}\nQuestion: {item['question']}\n"
+             f"Correct answer (the student chose it): {item['answer']}")
     if item.get("gap_id"):                     # a question written for one gap: credit or count THAT gap
         g = curieosity.store.misconception(item["gap_id"])
         if correct:

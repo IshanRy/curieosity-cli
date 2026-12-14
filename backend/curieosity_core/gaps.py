@@ -3,21 +3,25 @@
 Ported from the web app's /api/misconceptions/* and /api/overnight, minus the accounts.
 
 RECORDING (record)
-  A new gap is checked against every gap already on file, open OR resolved, by
-  any one of three tests:
+  A new gap is checked against every gap already on file, open OR resolved. It is
+  counted again without asking only when it is plainly the same:
     · meaning   cosine >= 0.75 between their embeddings (the local embedder), the
                 web app's _MISCON_DEDUP_THRESH
-    · words     grading._same_gap, the word-overlap test
-    · topic     same topic and >= 0.2 word overlap — inside one topic, two gaps that
-                share content words are the same gap written down twice
+    · words     word overlap >= SURE_WORDS (nearly the same sentence)
+  Anything merely close — cosine >= MAYBE, some shared words, or the same topic —
+  goes to the small model (_CLI_SAME_GAP), which is told a false merge is worse
+  than a duplicate and to say NONE when unsure. Sharing a topic is a reason to
+  ask, never evidence: two different wrong ideas about osmosis are two gaps.
   A match is counted again instead of filed again. A match that had been RESOLVED
   is re-opened: the gap coming back is the most important thing this table records.
 
 CLOSING (credit_matching)
-  A right answer counts toward closing a gap only once something has read both
-  sentences. Word overlap proposes candidates (it over-matches on purpose); the
-  small model confirms with the web app's _GAP_MATCH_PROMPT. With no model it
-  falls back to the strict end of the overlap. Two confirmed right answers close it.
+  A right answer counts toward closing a gap only once something has read both:
+  the question with its right answer, and the gap. Gaps close in meaning to the
+  question (cosine >= CREDIT_COS) or sharing words with it are proposed, at most
+  CREDIT_K; the small model then says which of them a right answer actually
+  DISPROVES (_CLI_GAP_CREDIT) — same topic isn't enough. With no model it falls
+  back to the strict end of the word overlap. Two confirmed right answers close it.
 
 NAMING (diagnose)
   A wrong quiz answer used to be filed as "Picked X for: <question>" — a label,
@@ -48,6 +52,9 @@ import prompts
 from .grading import _gap_overlap, _same_gap
 
 DEDUP = 0.75
+SURE_WORDS = 0.6        # word overlap high enough to count a gap again without asking the model
+CREDIT_COS = 0.5        # a right answer this close to a gap (in meaning) gets the gap checked against it
+CREDIT_K = 6            # at most this many gaps are checked against one right answer
 MAYBE = 0.4             # closer than this (but under DEDUP): ask the small model if it's the same
 RELEVANT_K = 3          # at most this many gaps go to the tutor with a message
 RELEVANT_COS = 0.62     # how close a gap must be to the message (BGE-small; tune per embedder)
@@ -89,14 +96,22 @@ def record(curieosity, description: str, correction: str = "", origin: str = "ch
                 near = cos >= DEDUP
             except (TypeError, ValueError):
                 near = False
-        same = (near or _same_gap(g["description"], description)
-                or (_same_topic(g["topic"], topic) and _gap_overlap(g["description"], description) >= 0.2))
-        if not same:
-            if (cos >= MAYBE or _gap_overlap(g["description"], description) >= 0.15
-                    or (g["resolved_at"] is None and _same_topic(g["topic"], topic))):
-                close.append((max(cos, _gap_overlap(g["description"], description)), g))
-            continue
-        return _count_again(store, g)
+        words = _gap_overlap(g["description"], description)
+        # Merged without asking only when it's plainly the same sentence: very close in
+        # meaning, or nearly the same words. Sharing a topic, or some words, is a reason
+        # to ASK — two different wrong ideas about osmosis are two gaps.
+        if near or _same_gap(g["description"], description, thresh=SURE_WORDS):
+            return _count_again(store, g)
+        if (cos >= MAYBE or words >= 0.15 or _same_gap(g["description"], description)
+                or _same_topic(g["topic"], topic)):
+            close.append((max(cos, words), g))
+    if not vec:
+        # No embedder: a paraphrase can share no words at all ("heavier things fall faster" /
+        # "a heavy ball lands first"), so the closest few open gaps are asked about anyway.
+        seen = {g["id"] for _, g in close}
+        rest = sorted((g for g in rows if g["resolved_at"] is None and g["id"] not in seen),
+                      key=lambda g: -_gap_overlap(g["description"], description))
+        close += [(-1.0, g) for g in rest[:max(0, 4 - len(close))]]
     # Close calls go to the small model: the same wrong principle in a different example
     # ("the car needs a forward force" / "the spaceship will stop") is one gap, not two.
     close.sort(key=lambda x: -x[0])
@@ -144,13 +159,7 @@ def relevant(curieosity, text: str, k: int = RELEVANT_K) -> list:
         got = llm.embed([text[:2000]], query=True)
         qv = got[0] if got else None
     if qv:   # gaps without a vector from this embedder get one now, once
-        missing = [g for g in open_ if not g["embedding"] or g["embed_model"] != model]
-        if missing:
-            vecs = llm.embed([g["description"] for g in missing])
-            if vecs and len(vecs) == len(missing):
-                for g, v in zip(missing, vecs):
-                    store.set_misconception_vector(g["id"], v, model)
-                open_ = store.open_misconceptions(limit=500)
+        open_ = _with_vectors(curieosity, open_, model)
     scored = []
     for g in open_:
         words = _gap_overlap(f"{g['description']} {g['topic'] or ''}", text)
@@ -166,18 +175,60 @@ def relevant(curieosity, text: str, k: int = RELEVANT_K) -> list:
     return scored[:k]
 
 
+def _with_vectors(curieosity, rows, model):
+    """`rows`, every one with a vector from `model` (gaps saved before the embedder
+    worked get one now, once, and keep it)."""
+    missing = [g for g in rows if not g["embedding"] or g["embed_model"] != model]
+    if not missing:
+        return rows
+    vecs = curieosity.llm.embed([g["description"] for g in missing])
+    if not vecs or len(vecs) != len(missing):
+        return rows
+    for g, v in zip(missing, vecs):
+        curieosity.store.set_misconception_vector(g["id"], v, model)
+    ids = {g["id"] for g in rows}
+    return [g for g in curieosity.store.open_misconceptions(limit=500) if g["id"] in ids]
+
+
+def _credit_candidates(curieosity, about, candidates):
+    """The gaps worth asking about for one right answer, closest first: close in
+    meaning (the embedder, when there is one) or sharing words (always)."""
+    scored = {}
+    for g in candidates:
+        if _same_gap(f"{g['description']} {g['topic'] or ''}", about):
+            scored[g["id"]] = (_gap_overlap(g["description"], about), g)
+    model = curieosity.llm.embed_model()
+    got = curieosity.llm.embed([about[:2000]], query=True) if model else None
+    if got:
+        for g in _with_vectors(curieosity, candidates, model):
+            if g["embedding"] and g["embed_model"] == model:
+                try:
+                    cos = _cos(got[0], json.loads(g["embedding"]))
+                except (TypeError, ValueError):
+                    continue
+                if cos >= CREDIT_COS and cos > scored.get(g["id"], (0, None))[0]:
+                    scored[g["id"]] = (cos, g)
+    else:
+        # No embedder: words alone miss most real pairs (a question and its answer rarely
+        # use the gap's words), so the closest few go to the model, which is strict.
+        for g in candidates:
+            if g["id"] not in scored:
+                scored[g["id"]] = (_gap_overlap(f"{g['description']} {g['topic'] or ''}", about) - 1, g)
+    return [g for _, g in sorted(scored.values(), key=lambda x: -x[0])][:CREDIT_K]
+
+
 def matches(curieosity, about: str, candidates: list) -> list:
-    """Ids of the gaps in `candidates` (rows) that name the same misunderstanding as
-    `about`. Word overlap proposes, the small model confirms."""
-    proposed = [g for g in candidates if _same_gap(f"{g['description']} {g['topic']}", about)]
+    """Ids of the gaps in `candidates` (rows) that a right answer about `about`
+    disproves. Meaning and word overlap propose; the small model confirms."""
+    proposed = _credit_candidates(curieosity, about, candidates)
     if not proposed:
         return []
     strict = [g["id"] for g in proposed if _same_gap(g["description"], about, thresh=0.6)]
     listing = "\n".join(f"[{i}] {g['description'][:200]}" for i, g in enumerate(proposed))
     try:
         v = curieosity.llm.json("gap_match", "small", [
-            {"role": "system", "content": prompts.get("_GAP_MATCH_PROMPT")},
-            {"role": "user", "content": f"Reference: {about[:300]}\n\nCandidates:\n{listing}"}],
+            {"role": "system", "content": prompts.get("_CLI_GAP_CREDIT")},
+            {"role": "user", "content": f"{about[:600]}\n\nMisconceptions on record:\n{listing}"}],
             max_tokens=250, temperature=0.0)
     except Exception:  # noqa: BLE001 — no model: err towards leaving gaps open
         return strict
@@ -190,7 +241,7 @@ def matches(curieosity, about: str, candidates: list) -> list:
             i = int(x)
         except (TypeError, ValueError):
             continue
-        if 0 <= i < len(proposed):
+        if 0 <= i < len(proposed) and proposed[i]["id"] not in out:
             out.append(proposed[i]["id"])
     return out
 
