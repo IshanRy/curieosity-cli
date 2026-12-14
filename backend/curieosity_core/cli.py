@@ -416,25 +416,17 @@ def _show_turn(c, r, debug, tv=None):
     styled = look.depth() > 0
     lines_up = tv.answer_lines if tv else 0
     if r.get("discard_stream") and lines_up:
-        if lines_up < look.height() - 2:
-            sys.stdout.write(f"\x1b[{lines_up}A" + "\x1b[2K\n" * lines_up + f"\x1b[{lines_up}A")
-        else:
-            print(dim("(that answer didn't come from your notes, so it was withdrawn)"))
+        _wipe_answer(lines_up, "↑ that draft didn't come from your notes, so it was withdrawn")
         lines_up = 0
     first, answer = r.get("first_answer") or "", r.get("answer") or ""
     rv = r.get("review") or {}
+    corrected = bool(rv.get("applied") and first and answer != first)
     if r.get("streamed") and first:
-        if rv.get("applied") and answer != first:
-            if not pen.animate(first, answer, lines_up):
-                ops, share = pen.changes(first, answer)
-                if share <= pen.MAX_SHARE and lines_up and lines_up < look.height() - 3:
-                    scr = look.Screen()
-                    scr.n = lines_up
-                    scr.draw(pen.static(first, answer))
-                    scr.keep()
-                else:
-                    print(look.fg("pink", "✎ the reviewer found problems, so Curieosity rewrote it:"))
-                    view.print_answer(answer)
+        if corrected:
+            _show_correction(first, answer, rv.get("note"), lines_up)
+    elif corrected:
+        # Not streamed: only the fixed answer is ever shown, but say it was checked and fixed.
+        _show_correction(first, answer, rv.get("note"), 0)
     elif answer:
         if not styled:
             print()
@@ -446,14 +438,9 @@ def _show_turn(c, r, debug, tv=None):
         print((look.fg("dim", "└─ ") + look.fg("blue", ", ".join(r["sources"]))) if styled
               else dim("\nfrom: " + ", ".join(r["sources"])))
     if rv and rv.get("supported") is False:
-        if rv.get("applied"):
-            n = len(pen.changes(first, answer)[0]) if first else 0
-            print(look.fg("pink", "✎ reviewer: " + (rv.get("note") or "fixed something that wasn't right")
-                          + (f" · {n} fix{'es' if n != 1 else ''}" if n else "")))
-            if not styled and first:
-                for ln in pen.summary(first, answer):
-                    print("  " + ln)
-        else:
+        if corrected:
+            _correction_summary(first, answer)
+        elif not rv.get("applied"):
             print(look.fg("pink", "✎ reviewer: " + (rv.get("note") or "some of that isn't in your notes")))
     for claim, right in (rv or {}).get("notes_wrong") or []:
         print(look.fg("pink", f"✎ your notes may be wrong here: they say \"{claim}\" — {right}"))
@@ -470,6 +457,51 @@ def _show_turn(c, r, debug, tv=None):
     if n:
         print(look.fg("dim", f"⚑ {n} thing{'s' if n != 1 else ''} looked off in that turn — `curieosity trace` to see"))
     return r.get("action")
+
+
+def _wipe_answer(lines_up, why):
+    """Take the streamed draft off the screen. Lines already scrolled up out of
+    the window can't be taken back, so then a marker says the draft above is void."""
+    room = look.height() - 3
+    k = min(lines_up, max(0, room))
+    if k and sys.stdout.isatty():
+        sys.stdout.write(f"\x1b[{k}A\r\x1b[J")
+        sys.stdout.flush()
+    if lines_up > k or not sys.stdout.isatty():
+        print(look.fg("pink", _wrap("✎ " + why)))
+
+
+def _show_correction(first, answer, note, lines_up):
+    """The reviewer caught a problem and the tutor rewrote its answer. The draft is
+    replaced, not left above the fix: when the change is small the red pen shows
+    it being crossed out first, then the clean answer takes its place, under one
+    line that says what happened."""
+    from . import pen
+    marked = 0
+    if lines_up:
+        marked = pen.animate(first, answer, lines_up) or 0
+        if marked:
+            time.sleep(1.4)                       # long enough to see what was crossed out
+        _wipe_answer(marked or lines_up, "↑ that first draft had a mistake — the corrected answer is below")
+    why = (note or "part of it wasn't supported by your notes").strip().rstrip(".")
+    head = _wrap(f"✎ Corrected answer — the checker caught a problem in the first draft ({why}), "
+                 "so it was rewritten:").split("\n")
+    first_line = head[0][len("✎ Corrected answer"):]
+    print(look.fg("pink", "✎ Corrected answer") + look.fg("dim", first_line))
+    for ln in head[1:]:
+        print(look.fg("dim", ln))
+    view.print_answer(answer) if look.depth() > 0 else print(_wrap(answer))
+
+
+def _correction_summary(first, answer):
+    """What changed between the draft and the corrected answer, in a few lines."""
+    from . import pen
+    ops, share = pen.changes(first, answer)
+    if share > pen.MAX_SHARE:
+        print(look.fg("dim", "  (most of it was rewritten, so there's no word-by-word list)"))
+        return
+    for ln in pen.summary(first, answer):
+        print(look.fg("dim", "  " + ln.replace("fix: ", "changed: ")))
 
 
 def _turn(c, msg, sid, quiet, debug):
@@ -1437,11 +1469,9 @@ def _demo_chat():
     tv.on_event({"kind": "done", "agent": "review"})
     tv.end()
     from . import pen
-    if not pen.animate(_DEMO_A, _DEMO_FIX, tv.answer_lines):
-        for ln in pen.summary(_DEMO_A, _DEMO_FIX):
-            print("  " + ln)
+    _show_correction(_DEMO_A, _DEMO_FIX, "the notes say the sap is more concentrated", tv.answer_lines)
     print(look.fg("dim", "└─ ") + look.fg("blue", "osmosis.md"))
-    print(pink("✎ reviewer: the notes say the sap is more concentrated · 1 fix"))
+    _correction_summary(_DEMO_A, _DEMO_FIX)
 
 
 def _demo_add():
