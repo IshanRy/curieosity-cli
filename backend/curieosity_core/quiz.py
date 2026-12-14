@@ -117,12 +117,16 @@ def generate(curieosity, topic: str, n: int = 5, difficulty: str = "medium", fro
 
 
 def _from_gaps(curieosity, n, difficulty) -> dict:
-    """One question per open gap, strongest first. The CORRECTION on record is the right
+    """One question per gap: today's due check-ups first, then open gaps, most urgent first. The CORRECTION on record is the right
     answer, even where a passage disagrees (a gap can come from a mistake in the notes)."""
     from .store import Store
     nid = curieosity.store.notebook_id
-    gaps = sorted(curieosity.store.open_misconceptions(limit=200),
-                  key=lambda g: (g["notebook_id"] != nid, -Store.strength(g), -g["seen"]))[:n]
+    # Due check-ups first (today's allowance of them), then open gaps, most urgent first.
+    checks = curieosity.store.due_checkups()
+    rest = sorted((g for g in curieosity.store.open_misconceptions(limit=200)
+                   if g["id"] not in {x["id"] for x in checks}),
+                  key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nid, Store.urgency(g)[1:]))
+    gaps = (list(checks) + rest)[:n]
     if not gaps:
         raise ValueError("You have no open gaps yet. They're added when you get something wrong; "
                          "try a normal quiz first.")

@@ -77,9 +77,14 @@ def suggestion(c, nb, plan, todo, gaps):
         day, b = todo[0]
         return (f"Today's plan: {b['activity']} {b['topic']}  ({b['minutes']} min)",
                 lambda: start_block(1, b))
-    if gaps and Store.strength(gaps[0]) > 0.5:
-        g = gaps[0]
-        return (f"Fix your strongest gap: {g['description'][:60]}", lambda: run_cmd("fix", g["id"]))
+    checks = c.store.due_checkups()
+    if checks:
+        return (f"{len(checks)} gap check-up{'s' if len(checks) != 1 else ''} due: a quick question each",
+                lambda: run_cmd("quiz", "--gaps"))
+    never = [g for g in gaps if not (g["step"] or 0)]
+    if never:
+        g = never[0]
+        return (f"Fix a gap: {g['description'][:60]}", lambda: run_cmd("fix", g["id"]))
     if not plan:
         has_quiz = any(at for _q, at in c.store.quizzes_for(nb["id"]))
         if not has_quiz:
@@ -217,14 +222,13 @@ def gaps_menu(c, nb):
     cli = _ui()
     while True:
         open_ = sorted(c.store.open_misconceptions(limit=200),
-                       key=lambda g: (g["notebook_id"] != nb["id"], -Store.strength(g), -g["seen"]))
+                       key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nb["id"], Store.urgency(g)[1:]))
         if not open_:
             print(cli.green("\nNo open gaps. ") + cli.dim("Wrong quiz answers and wrong statements in chat land here."))
             menu.pause(cli.dim)
             return
-        rows = [(g["description"][:70], f"hold {round(Store.strength(g) * 100)}% · seen {g['seen']}×")
-                for g in open_[:20]]
-        i = pick(rows + ["See all of them, with history"], title=f"\n{len(open_)} open gaps — strongest first")
+        rows = [(g["description"][:70], f"{Store.status(g)} · seen {g['seen']}×") for g in open_[:20]]
+        i = pick(rows + ["See all of them, with history"], title=f"\n{len(open_)} open gaps — most urgent first")
         if i is None:
             return
         if i == len(rows):
@@ -348,7 +352,7 @@ def run():
         plan, done, _ = planner.current(c, nb)
         todo = cli._today_blocks(plan, done) if plan else []
         gaps = sorted(c.store.open_misconceptions(limit=200),
-                      key=lambda g: (g["notebook_id"] != nb["id"], -Store.strength(g), -g["seen"]))
+                      key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nb["id"], Store.urgency(g)[1:]))
         n_files = len(c.store.notebook_files(nb["id"]))
         sug_label, sug_action = suggestion(c, nb, plan, todo, gaps)
         items = [

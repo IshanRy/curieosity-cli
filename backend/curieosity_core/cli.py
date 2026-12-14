@@ -815,12 +815,6 @@ def cmd_quiz(a):
     _quiz(c, " ".join(a.topic), a.n, a.difficulty, a.debug)
 
 
-def _hold_bar(x, width=10):
-    """A gap's hold: pink while it still has you, fading as its half-life runs out."""
-    n = int(round(max(0.0, min(1.0, x)) * width))
-    return pink("█" * n) + look.fg("dim2", "░" * (width - n))
-
-
 def _bar(x, width=10):
     n = int(round(max(0.0, min(1.0, x)) * width))
     return "█" * n + "░" * (width - n)
@@ -832,27 +826,26 @@ def _gaps(st, show_all):
         print("No gaps on record. Wrong quiz answers and mistakes you state in chat land here.")
         return
     names = {nb["id"]: nb["name"] for nb in st.notebooks()}
-    print(dim("   id  gap" + " " * 49 + "hold     half-life  seen"))
+    rows = sorted(rows, key=Store.urgency)
+    print(dim("   id  gap" + " " * 49 + "where it's at" + " " * 22 + "seen"))
     for g in rows:
         done = g["resolved_at"] is not None
-        hold = 0.0 if done else Store.strength(g)
-        hl = float(g["half_life_days"] or 1)
-        line = (f"  {g['id']:>3}  " + _wrap(g["description"][:52].ljust(52))
-                + "  " + (dim("closed    ") if done else _hold_bar(hold))
-                + dim(f"  {('%g' % hl) + 'd':<9}  {g['seen']}×"))
+        status = Store.status(g)
+        tint = (yellow if "due" in status else dim if done else (lambda x: x))
+        line = (f"  {g['id']:>3}  " + g["description"][:52].ljust(52)
+                + "  " + tint(status.ljust(34)) + dim(f" {g['seen']}×"))
         print(line)
         meta = []
         if g["notebook_id"] in names:
             meta.append(names[g["notebook_id"]])
         if g["origin"]:
             meta.append(f"from {g['origin']}")
-        if g["right_since"] and not done:
-            meta.append(f"{g['right_since']} right in a row")
         if g["correction"]:
             meta.append("fix: " + g["correction"][:90])
         if meta:
             print(dim("       " + " · ".join(meta)))
-    print(dim("\n  hold: how strongly it still has you (fades by half every half-life without it coming back)."
+    print(dim("\n  Each right answer books the next check: 2 days, then 7, 21 and 60; pass that and it retires."
+              "\n  Wrong again starts it over. At most 3 check-ups a day, in `curieosity quiz --gaps`."
               "\n  Re-teach one: curieosity fix <id>   Close one by hand: curieosity gaps --resolve <id>"))
 
 
@@ -1064,8 +1057,8 @@ def cmd_fix(a):
         if not open_:
             print("No open gaps — nothing to fix.")
             return
-        # The one with the strongest hold, this notebook's first.
-        open_.sort(key=lambda g: (g["notebook_id"] != nb["id"], -Store.strength(g), -g["seen"]))
+        # The most urgent, this notebook's first.
+        open_.sort(key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nb["id"], Store.urgency(g)[1:]))
         gap = open_[0]
     print(bold(f"\nGap #{gap['id']}: ") + _wrap(gap["description"]))
     state = reteach.start(c, gap)
@@ -1149,10 +1142,14 @@ def cmd_next(a):
             day, b = todo[0]
             tips.append((f"{b['activity']} {b['topic']} ({b['minutes']} min, from your plan)",
                          _ACTIVITY_CMD.get(b["activity"], "curieosity chat").format(t=b["topic"])))
-    open_ = sorted(c.store.open_misconceptions(limit=200),
-                   key=lambda g: (g["notebook_id"] != nb["id"], -Store.strength(g), -g["seen"]))
-    if open_ and Store.strength(open_[0]) > 0.5:
-        g = open_[0]
+    checks = c.store.due_checkups()
+    if checks:
+        tips.append((f"{len(checks)} gap check-up{'s' if len(checks) != 1 else ''} due — a quick question each",
+                     "curieosity quiz --gaps"))
+    never = sorted((g for g in c.store.open_misconceptions(limit=200) if not (g["step"] or 0)),
+                   key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nb["id"], Store.urgency(g)[1:]))
+    if never:
+        g = never[0]
         tips.append((f"re-learn gap #{g['id']}: {g['description'][:70]}", f"curieosity fix {g['id']}"))
     if not plan:
         has_evidence = any(at for _q, at in c.store.quizzes_for(nb["id"]))
@@ -1495,10 +1492,10 @@ def _demo_gaps():
     print(pink("   ✗ it's A: high water potential to low"))
     print(pink("     saved to your gaps: #1 water moves from low to high water potential"))
     print()
-    for desc, hold, hl in (("osmosis moves solute, not water", 1.0, "1d"),
-                           ("heavier things fall faster in a vacuum", 0.6, "4d"),
-                           ("cations go to the anode", 0.2, "16d")):
-        print(f"  {desc:<44}  " + _hold_bar(hold) + dim(f"  t½ {hl}"))
+    for desc, status in (("osmosis moves solute, not water", yellow("check-up due")),
+                         ("heavier things fall faster in a vacuum", "right once — check in 2 days"),
+                         ("cations go to the anode", dim("closed — check-up in 3 weeks"))):
+        print(f"  {desc:<44}  " + status)
 
 
 def cmd_look(a):

@@ -87,7 +87,36 @@ _ADDED_COLUMNS = (("sessions", "notebook_id", "INTEGER"), ("quizzes", "notebook_
                   ("misconceptions", "embedding", "TEXT"), ("misconceptions", "embed_model", "TEXT"),
                   ("misconceptions", "notebook_id", "INTEGER"), ("misconceptions", "why", "TEXT DEFAULT ''"),
                   ("misconceptions", "last_seen_at", "REAL"), ("misconceptions", "last_right_at", "REAL"),
-                  ("misconceptions", "half_life_days", "REAL DEFAULT 1"))
+                  ("misconceptions", "half_life_days", "REAL DEFAULT 1"),
+                  # the check-up ladder (see "misconceptions" below); step NULL = not moved over yet
+                  ("misconceptions", "step", "INTEGER"), ("misconceptions", "due_at", "REAL"),
+                  ("misconceptions", "retired_at", "REAL"), ("misconceptions", "last_check_at", "REAL"))
+
+DAY = 86400.0
+# Waits after right answer 1, 2, 3, 4. The 5th, at the 60-day check, retires the gap.
+LADDER_DAYS = (2, 7, 21, 60)
+CLOSE_AT = 2            # right answers, on different days, that close a gap
+CHECKUPS_PER_DAY = 3    # most check-ups offered in one day
+
+
+def _day(t) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(t or 0))
+
+
+def _until(secs: float) -> str:
+    d = secs / DAY
+    if d < 1:
+        return "under a day"
+    if d < 14:
+        return f"{round(d)} day{'s' if round(d) != 1 else ''}"
+    if d < 60:
+        return f"{round(d / 7)} weeks"
+    return f"{round(d / 30)} months"
+
+
+def _start_of_today(now=None) -> float:
+    t = time.localtime(now or time.time())
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
 
 
 class Store:
@@ -116,6 +145,14 @@ class Store:
             have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
             if col not in have:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        # Gaps from before the ladder: right once -> step 1, closed -> step 2, with the
+        # check that step would have had, counted from when it happened.
+        self.db.execute("UPDATE misconceptions SET step = 0 WHERE step IS NULL AND resolved_at IS NULL "
+                        "AND COALESCE(right_since, 0) = 0")
+        self.db.execute("UPDATE misconceptions SET step = 1, due_at = COALESCE(last_right_at, created_at) + ? "
+                        "WHERE step IS NULL AND resolved_at IS NULL", (LADDER_DAYS[0] * DAY,))
+        self.db.execute("UPDATE misconceptions SET step = ?, due_at = resolved_at + ? "
+                        "WHERE step IS NULL AND resolved_at IS NOT NULL", (CLOSE_AT, LADDER_DAYS[1] * DAY))
         self.db.commit()
         self._lock = threading.Lock()
         self.notebook_id: Optional[int] = None   # set by notebooks.use(); None = every source
@@ -332,10 +369,17 @@ class Store:
         return list(reversed(rows))
 
     # ── misconceptions ──────────────────────────────────────────────────────
-    # Half-life: a gap's hold on you halves every `half_life_days` you go without
-    # it coming back. Getting it right doubles the half-life (1, 2, 4, 8 days…, the
-    # spaced-repetition curve); getting it wrong again resets it to a day. Two
-    # right answers in a row still close it outright, as on the web app.
+    # The check-up ladder. A gap you've never got right is simply open. Each right
+    # answer moves it one step and books the next check: 2 days, then 7, 21, 60.
+    #   step 1  right once                  check in 2 days
+    #   step 2  right again on another day  CLOSED; check-up in 7 days
+    #   step 3  check-up passed             check-up in 21 days
+    #   step 4  check-up passed             check-up in 60 days
+    #   step 5  check-up passed             RETIRED: never asked about again
+    # A right answer only moves a closed gap on when its check-up is due (an early
+    # one proves less). Wrong at any point: back to the start, open again. A retired
+    # gap comes back only if you make the mistake again by yourself. At most
+    # CHECKUPS_PER_DAY check-ups are offered a day; skipping one just leaves it due.
     def open_misconceptions(self, limit=50):
         return self._all("SELECT * FROM misconceptions WHERE resolved_at IS NULL "
                          "ORDER BY created_at DESC LIMIT ?", (limit,))
@@ -355,8 +399,8 @@ class Store:
                           why="", embedding=None, embed_model=""):
         now = time.time()
         return self._x("INSERT INTO misconceptions(description, correction, topic, origin, created_at, "
-                       "why, embedding, embed_model, notebook_id, last_seen_at, half_life_days) "
-                       "VALUES (?,?,?,?,?,?,?,?,?,?,1)",
+                       "why, embedding, embed_model, notebook_id, last_seen_at, half_life_days, step) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?,1,0)",
                        (description, correction, topic, origin, now, why,
                         json.dumps(embedding) if embedding else None, embed_model or None,
                         self.notebook_id, now)).lastrowid
@@ -369,38 +413,97 @@ class Store:
         return self._all("SELECT COUNT(*) AS n FROM misconceptions WHERE resolved_at IS NULL")[0]["n"]
 
     def bump_misconception(self, mid, reopen=False):
-        """It came back: count it, reset the run of right answers and the half-life."""
-        # last_right_at goes too: strength() measures decay from the last right answer,
-        # so an old one left here made a gap that just came back show a hold near 0.
+        """It came back (wrong again, or said again): back to the start of the ladder, open."""
+        now = time.time()
+        g = self.misconception(mid)
+        checked = bool(g and g["due_at"] and g["due_at"] <= now)
         self._x("UPDATE misconceptions SET seen = seen + 1, right_since = 0, last_seen_at = ?, "
-                "last_right_at = NULL, half_life_days = 1" + (", resolved_at = NULL" if reopen else "")
-                + " WHERE id = ?",
-                (time.time(), mid))
+                "last_right_at = NULL, step = 0, due_at = NULL, retired_at = NULL, resolved_at = NULL"
+                + (", last_check_at = ?" if checked else "") + " WHERE id = ?",
+                (now, now, mid) if checked else (now, mid))
 
-    def credit_misconception(self, mid, needed=2) -> bool:
-        """A right answer on it. True if that closed it."""
-        self._x("UPDATE misconceptions SET right_since = right_since + 1, last_right_at = ?, "
-                "half_life_days = MIN(COALESCE(half_life_days, 1) * 2, 64) WHERE id = ?",
-                (time.time(), mid))
-        r = self._all("SELECT right_since FROM misconceptions WHERE id = ?", (mid,))
-        if r and r[0]["right_since"] >= needed:
-            self.resolve_misconception(mid)
-            return True
-        return False
-
-    @staticmethod
-    def strength(row, now=None) -> float:
-        """How much hold the gap still has on you, 1.0 (fresh) … 0 — 0.5^(days ÷ half-life)."""
+    def credit_misconception(self, mid, now=None) -> bool:
+        """A right answer on it. True if that answer closed it."""
         now = now or time.time()
-        since = row["last_right_at"] or row["last_seen_at"] or row["created_at"] or now
-        if not row["last_right_at"]:
-            return 1.0                                  # never got it right yet
-        hl = max(0.25, float(row["half_life_days"] or 1))
-        return round(0.5 ** (max(0.0, now - since) / 86400.0 / hl), 3)
+        g = self.misconception(mid)
+        if not g or g["retired_at"]:
+            return False
+        step = g["step"] or 0
+        due = g["due_at"] is not None and now >= g["due_at"] - DAY / 2
+        if step == 0:
+            advance = True
+        elif step < CLOSE_AT:                   # right again, but on another day
+            advance = _day(now) != _day(g["last_right_at"]) or due
+        else:                                   # a closed gap: only a due check-up counts
+            advance = due
+        sets, args = ["right_since = right_since + 1", "last_right_at = ?"], [now]
+        if due:
+            sets.append("last_check_at = ?")
+            args.append(now)
+        closed = False
+        if advance:
+            step += 1
+            sets.append("step = ?")
+            args.append(step)
+            if step > len(LADDER_DAYS):
+                sets += ["retired_at = ?", "due_at = NULL"]
+                args.append(now)
+            else:
+                sets.append("due_at = ?")
+                args.append(now + LADDER_DAYS[step - 1] * DAY)
+            if step == CLOSE_AT and g["resolved_at"] is None:
+                sets.append("resolved_at = ?")
+                args.append(now)
+                closed = True
+        self._x(f"UPDATE misconceptions SET {', '.join(sets)} WHERE id = ?", (*args, mid))
+        return closed
 
     def resolve_misconception(self, mid) -> bool:
-        return self._x("UPDATE misconceptions SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL",
-                       (time.time(), mid)).rowcount > 0
+        """Closed by hand ("I've got it"): it still gets its check-up in a week."""
+        now = time.time()
+        return self._x("UPDATE misconceptions SET resolved_at = ?, step = MAX(COALESCE(step, 0), ?), "
+                       "due_at = ? WHERE id = ? AND resolved_at IS NULL",
+                       (now, CLOSE_AT, now + LADDER_DAYS[CLOSE_AT - 1] * DAY, mid)).rowcount > 0
+
+    def due_checkups(self, now=None, limit=CHECKUPS_PER_DAY):
+        """Gaps whose check is due, most overdue first, no more than today's allowance left."""
+        now = now or time.time()
+        done = self._all("SELECT COUNT(*) AS n FROM misconceptions WHERE last_check_at >= ?",
+                         (_start_of_today(now),))[0]["n"]
+        left = max(0, min(limit, CHECKUPS_PER_DAY - done))
+        if not left:
+            return []
+        return self._all("SELECT * FROM misconceptions WHERE retired_at IS NULL AND due_at IS NOT NULL "
+                         "AND due_at <= ? ORDER BY due_at LIMIT ?", (now, left))
+
+    @staticmethod
+    def urgency(row, now=None):
+        """Sort key, most urgent first: a due check, then never got right (most seen
+        first), then right once and waiting, then closed and waiting."""
+        now = now or time.time()
+        due = row["due_at"] is not None and row["due_at"] <= now and not row["retired_at"]
+        if due:
+            return (0, row["due_at"], 0)
+        if row["resolved_at"] is None and not (row["step"] or 0):
+            return (1, 0, -(row["seen"] or 1))
+        return (2 if row["resolved_at"] is None else 3, row["due_at"] or 0, 0)
+
+    @staticmethod
+    def status(row, now=None) -> str:
+        """Where a gap is on the ladder, in words."""
+        now = now or time.time()
+        if row["retired_at"]:
+            return "retired — you've got this one"
+        step = row["step"] or 0
+        if row["resolved_at"] is None and step == 0:
+            return "open — not got right yet"
+        due = row["due_at"]
+        if due is not None and due <= now:
+            return "check-up due" if row["resolved_at"] else "check due"
+        wait = _until(due - now) if due else ""
+        if row["resolved_at"] is None:
+            return f"right once — check in {wait}"
+        return f"closed — check-up in {wait}"
 
     # ── quizzes ─────────────────────────────────────────────────────────────
     def add_quiz(self, topic, items):

@@ -476,8 +476,12 @@ check("a wrong answer is recorded as a gap", not m["correct"] and m["gap"]["new"
 n_open = len(c.store.open_misconceptions())
 m1 = quiz.mark(c, qid, q["items"][1], q["items"][1]["correct_index"])
 m2 = quiz.mark(c, qid, q["items"][2], q["items"][2]["correct_index"])
-check("two right answers on that gap close it",
-      m1["correct"] and m2["closed"] and len(c.store.open_misconceptions()) == n_open - 1)
+check("two right answers in one sitting don't close a gap",
+      m1["correct"] and not m2["closed"] and len(c.store.open_misconceptions()) == n_open)
+c.store._x("UPDATE misconceptions SET last_right_at = last_right_at - 86400 WHERE id = ?", (m["gap"]["id"],))
+m3 = quiz.mark(c, qid, q["items"][1], q["items"][1]["correct_index"])
+check("right again on another day closes it",
+      m3["closed"] and len(c.store.open_misconceptions()) == n_open - 1)
 try:
     quiz.generate(c, "xylophone chromodynamics", n=2)
     refused = False
@@ -689,7 +693,7 @@ check("and rebuilds the plan from the result", "rebuilding your study plan" in o
 check("a wrong answer is diagnosed into a real belief, not 'Picked X'",
       "reversed the gradient" in out or "Thinks water moves" in run("gaps").stdout)
 out = run("gaps").stdout
-check("gaps show their hold and half-life", "hold" in out and "half-life" in out and "█" in out)
+check("gaps show where they are on the check-up ladder", "where it's at" in out and "not got right yet" in out)
 check("the same belief from three questions is one gap, counted three times",
       out.count("Thinks water moves from low to high") == 1)
 out = feed("flashcards", "osmosis", "-n", "3", stdin="\ny\n\nn\n\ny\n\ny\n").stdout
@@ -759,11 +763,12 @@ g3 = gapmod.record(c, "Thinks the cell wall stops water entering the cell", orig
 check("a resolved gap that comes back is re-opened", g3["id"] == g1["id"] and g3["reopened"]
       and c.store.misconception(g1["id"])["resolved_at"] is None)
 row = c.store.misconception(g1["id"])
-check("a gap never answered right has its full hold", Store.strength(row) == 1.0)
+check("a gap never answered right is open at the bottom of the ladder", (row["step"] or 0) == 0
+      and "not got right yet" in Store.status(row))
 c.store.credit_misconception(g1["id"])
 row = c.store.misconception(g1["id"])
-check("getting it right doubles its half-life", row["half_life_days"] == 2
-      and Store.strength(row, now=row["last_right_at"] + 2 * 86400) == 0.5)
+check("getting it right books a check in 2 days", row["step"] == 1
+      and abs(row["due_at"] - row["last_right_at"] - 2 * 86400) < 5 and "check in 2 days" in Store.status(row))
 check("curieosity gaps", run("gaps", "--all").returncode == 0)
 check("curieosity web without setup explains itself", "isn't set up" in run("web", "osmosis").stdout)
 
@@ -826,10 +831,58 @@ check("B6: the same wrong idea in another example counts the gap again, not a se
 check("B6: gaps are asked for as the general idea, not the story",
       "any example" in prompts.get("_CLI_BELIEF_RULE"))
 c.store.credit_misconception(g1["id"])
-c.store._x("UPDATE misconceptions SET last_right_at = ? WHERE id = ?", (time.time() - 20 * 86400, g1["id"]))
 c.record_gap("A moving object needs a force to keep moving", "", topic="forces")
-check("B7: a gap that comes back has its full hold again (1.0), not the old decayed one",
-      _St.strength(c.store.misconception(g1["id"])) == 1.0)
+row = c.store.misconception(g1["id"])
+check("B7: a gap that comes back starts the ladder over", (row["step"] or 0) == 0 and row["due_at"] is None)
+
+# ── the check-up ladder, on a simulated clock ───────────────────────────────
+from curieosity_core import store as _stmod  # noqa: E402
+_real_time = _stmod.time.time
+_now = [_real_time()]
+_stmod.time.time = lambda: _now[0]
+try:
+    ls = Store(":memory:")
+    gid = ls.add_misconception("Thinks heavier objects fall faster")
+    D = 86400
+    check("ladder: first right answer -> step 1, not closed", not ls.credit_misconception(gid)
+          and ls.misconception(gid)["step"] == 1)
+    check("ladder: right again the same day doesn't count", not ls.credit_misconception(gid)
+          and ls.misconception(gid)["step"] == 1)
+    _now[0] += D
+    check("ladder: right again on another day closes it", ls.credit_misconception(gid)
+          and ls.misconception(gid)["resolved_at"] and ls.misconception(gid)["step"] == 2)
+    _now[0] += 3 * D
+    ls.credit_misconception(gid)
+    check("ladder: an early right answer on a closed gap doesn't move it", ls.misconception(gid)["step"] == 2)
+    check("ladder: nothing due before its check-up", ls.due_checkups() == [])
+    for wait, step in ((4, 3), (21, 4)):
+        _now[0] += wait * D
+        check(f"ladder: due after its wait (step {step - 1})", [g["id"] for g in ls.due_checkups()] == [gid])
+        ls.credit_misconception(gid)
+        check(f"ladder: a due check-up passed -> step {step}", ls.misconception(gid)["step"] == step)
+    _now[0] += 60 * D
+    ls.credit_misconception(gid)
+    row = ls.misconception(gid)
+    check("ladder: passing the 60-day check-up retires it for good", row["retired_at"] and row["due_at"] is None
+          and "retired" in Store.status(row))
+    _now[0] += 400 * D
+    check("ladder: a retired gap is never due again", ls.due_checkups() == [])
+    ls.bump_misconception(gid)
+    row = ls.misconception(gid)
+    check("ladder: making the mistake again un-retires it, open at the start", not row["retired_at"]
+          and not row["resolved_at"] and row["step"] == 0)
+    many = [ls.add_misconception(f"gap {i}") for i in range(6)]
+    for m in many:
+        ls.credit_misconception(m)
+    _now[0] += 3 * D
+    check("check-ups: at most 3 offered", len(ls.due_checkups()) == 3)
+    for g in ls.due_checkups():
+        ls.credit_misconception(g["id"])
+    check("check-ups: once 3 are done today, no more until tomorrow", ls.due_checkups() == [])
+    _now[0] += D
+    check("check-ups: the rest come back the next day", len(ls.due_checkups()) == 3)
+finally:
+    _stmod.time.time = _real_time
 check("B8: a question followed by a claim is checked for a misconception",
       _tutor._might_assert("What do my notes say? I reckon heavier things fall faster")
       and not _tutor._might_assert("what is osmosis in plant cells"))
