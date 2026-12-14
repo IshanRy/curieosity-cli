@@ -73,13 +73,15 @@ def _fit(s: str, width: int) -> str:
 
 
 def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, numbers=True, keys: str = "",
-         left=None, left_w: int = 0, collapse=False):
+         left=None, left_w: int = 0, collapse=False, wrap=False):
     """items: [label] or [(label, detail)]. -> the chosen index, or None (back).
 
     `style` is a dict of colour functions from the CLI: bold, dim, accent.
     `keys` gives each item a letter that chooses it at once (quiz answers: "abcd").
     `left` is a column of art drawn beside the list (the home screen's tile), one
     pre-coloured string per line, `left_w` characters wide.
+    `wrap`: long labels go on over more lines instead of being cut off with "…"
+    (quiz options); not with `left`.
     `collapse`: once answered, the list is wiped and only "title  answer" stays."""
     st = style or {}
     bold, dim, accent = st.get("bold", str), st.get("dim", str), st.get("accent", str)
@@ -104,6 +106,11 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
     left = left or []
     width = shutil.get_terminal_size((80, 24)).columns - 2 - left_w
     total = max(len(rows) + 1, len(left))
+    wrapped = None
+    if wrap and not left_w:
+        import textwrap
+        wrapped = [textwrap.wrap(label, max(20, width - 6)) or [""] for label, _ in rows]
+        total = sum(len(w) for w in wrapped) + 1
 
     def L(n):
         return (left[n] if n < len(left) else " " * left_w) if left_w else ""
@@ -113,6 +120,11 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
             sys.stdout.write(f"\x1b[{total}A")
         for n, (label, detail) in enumerate(rows):
             num = keys[n].upper() if n < len(keys) else (f"{n + 1}" if numbers and n < 9 else " ")
+            if wrapped is not None:
+                for j, part in enumerate(wrapped[n]):
+                    lead = ((accent("› ") if n == cur else "  ") + dim(num + " ")) if j == 0 else "    "
+                    sys.stdout.write("\x1b[2K" + lead + (bold(part) if n == cur else part) + "\n")
+                continue
             lab = _fit(label, width - 6)
             room = width - 8 - len(lab)
             det = _fit(detail, room) if detail and room > 6 else ""
@@ -123,7 +135,7 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
             sys.stdout.write("\x1b[2K" + L(n) + line + "\n")
         sys.stdout.write("\x1b[2K" + L(len(rows)) + dim(hint or "↑↓ move · Enter choose · number jumps · q back")
                          + "\n")
-        for n in range(len(rows) + 1, total):
+        for n in range(len(rows) + 1, total if wrapped is None else 0):
             sys.stdout.write("\x1b[2K" + L(n) + "\n")
         sys.stdout.flush()
 

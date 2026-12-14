@@ -945,7 +945,7 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
               + _wrap(it["question"]))
         letters = "ABCD"[:len(it["options"])]
         if menu.interactive():
-            pick = menu.pick(it["options"], keys=letters.lower(), style=_MENU_STYLE,
+            pick = menu.pick(it["options"], keys=letters.lower(), style=_MENU_STYLE, wrap=True,
                              hint="A–D or ↑↓ + Enter · q to stop")
         else:
             for L, o in zip(letters, it["options"]):
