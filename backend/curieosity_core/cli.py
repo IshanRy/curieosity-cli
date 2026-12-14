@@ -675,9 +675,12 @@ def cmd_chat(a):
     if opening.fits() and not getattr(a, "start", None):
         for ln in opening.left_art()[:6]:          # the still tile; the animation is the home screen's
             print(ln)
-    print(dim(f"Curieosity · {nb['name']} — ask anything about the notes in this notebook.\n"
-              "  Just type. Say \"quiz me on X\" or \"make flashcards\" and it does it.\n"
-              "  Type / to see every command · /exit goes back"))
+    if getattr(a, "app", False):
+        _welcome(c, nb)
+    else:
+        print(dim(f"Curieosity · {nb['name']} — ask anything about the notes in this notebook.\n"
+                  "  Just type. Say \"quiz me on X\" or \"make flashcards\" and it does it.\n"
+                  "  Type / to see every command · /exit goes back"))
     from .prompt import Prompt
     line = Prompt(("cu > ", bold("cu > ")), SLASH, style=_MENU_STYLE)
     pending = getattr(a, "start", None)
@@ -696,9 +699,16 @@ def cmd_chat(a):
         if msg == "/" or msg in ("/help", "/?"):
             _slash_help()
             continue
+        if msg.lower() in _BARE:                 # "doctor", "trace", "exit"…: plainly a command
+            msg = "/" + msg.lower()
         word, rest = (msg.split(None, 1) + [""])[:2] if msg.startswith("/") else ("", "")
-        if word in ("/menu", "/home", "/exit", "/quit", "/q"):
-            return
+        if word in ("/menu", "/home"):
+            return "home"
+        if word in ("/exit", "/quit", "/q"):
+            return None
+        if word == "/update":
+            main(["update"])
+            continue
         if word == "/new":
             sid = c.store.new_session()
             print(dim("new conversation"))
@@ -715,7 +725,11 @@ def cmd_chat(a):
             _gaps(c.store, False)
             continue
         if word == "/quiz":
-            _quiz(c, rest.strip(), 5, "medium", debug)
+            if rest.strip().lower() in ("gaps", "--gaps", "my gaps", "checkups", "check-ups"):
+                _quiz(c, "your gaps", 5, "medium", debug,
+                      make=lambda: quizmod.generate(c, "", 5, "medium", from_gaps=True))
+            else:
+                _quiz(c, rest.strip(), 5, "medium", debug)
             continue
         if word == "/web":
             if not rest.strip():
@@ -768,7 +782,7 @@ def cmd_chat(a):
 # Every command chat knows: (name, what goes after it, what it does). The list
 # that opens under the prompt when you type "/" is this, filtered as you type.
 SLASH = [
-    ("/quiz", "[topic]", "a 5-question quiz"),
+    ("/quiz", "[topic|gaps]", "a 5-question quiz; 'gaps' = your gaps and check-ups"),
     ("/flashcards", "[topic]", "flashcards, reviewed here"),
     ("/plan", "[today|new|done <n>]", "your study plan"),
     ("/next", "", "what to do now"),
@@ -791,9 +805,14 @@ SLASH = [
     ("/trace", "", "the last answer, step by step"),
     ("/doctor", "", "check everything works"),
     ("/setup", "", "change models or API keys"),
+    ("/home", "", "the menu screen"),
+    ("/update", "", "get the latest version"),
     ("/help", "", "list every command"),
-    ("/exit", "", "back to the home screen"),
+    ("/exit", "", "quit (or back to the menu, if you came from it)"),
 ]
+# Words that are commands even without the "/" when sent on their own.
+_BARE = {"doctor", "trace", "setup", "update", "help", "exit", "quit", "home", "menu", "notebooks",
+         "sources", "folder", "gaps", "next", "review"}
 # Commands chat runs exactly as the terminal does: /plan today == curieosity plan today
 _SLASH_RUNS = {"/plan": "plan", "/diagnostic": "diagnostic", "/flashcards": "flashcards", "/fix": "fix",
                "/review": "review", "/next": "next", "/check": "check", "/add": "add",
@@ -801,6 +820,54 @@ _SLASH_RUNS = {"/plan": "plan", "/diagnostic": "diagnostic", "/flashcards": "fla
                "/create": "new", "/folder": "folder", "/trace": "trace", "/doctor": "doctor",
                "/setup": "setup"}
 _MENU_STYLE = {"bold": bold, "dim": dim, "accent": lambda x: look.fg("blue", x)}
+
+
+def _welcome(c, nb):
+    """The prompt's first lines: where you are, and the one thing worth doing next."""
+    n_files = len(c.store.notebook_files(nb["id"]))
+    n_gaps = c.store.open_count()
+    plan, done, _ = planner.current(c, nb)
+    todo = _today_blocks(plan, done) if plan else []
+    status = (f"{nb['name']} · {n_files} file{'s' if n_files != 1 else ''} · {n_gaps} open gap"
+              f"{'s' if n_gaps != 1 else ''}"
+              + (f" · {len(todo)} plan block{'s' if len(todo) != 1 else ''} left today" if plan else ""))
+    checks = c.store.due_checkups()
+    never = [g for g in c.store.open_misconceptions(limit=200) if not (g["step"] or 0)]
+    if not n_files:
+        tip = ("add your notes", "/add <file or folder>   or /folder to drop them in")
+    elif checks:
+        tip = (f"{len(checks)} gap check-up{'s' if len(checks) != 1 else ''} due", "/quiz gaps")
+    elif todo:
+        tip = (f"today's plan: {todo[0][1]['activity']} {todo[0][1]['topic']}", "/plan today")
+    elif never:
+        tip = (f"re-learn a gap: {never[0]['description'][:50]}", f"/fix {never[0]['id']}")
+    elif not plan:
+        tip = ("find your weak spots and get a study plan", "/diagnostic")
+    else:
+        tip = ("test yourself", "/quiz")
+    print(bold("Curieosity") + dim("  " + status))
+    print(look.fg("blue", "★ ") + tip[0] + dim("  →  ") + look.fg("blue", tip[1]))
+    print(dim("Ask anything about your notes, or type / for commands. /home for the menu, /exit to quit."))
+
+
+def _app():
+    """`curieosity` on its own: the prompt, with /home for the menu screen."""
+    from . import home
+    try:
+        if not home._first_run(sys.modules[__name__]):
+            return 0
+        where = "prompt"
+        while True:
+            if where == "prompt":
+                if cmd_chat(argparse.Namespace(debug=False, quiet=False, start=None, app=True)) != "home":
+                    return 0
+                where = "home"
+            else:
+                home.run(embedded=True)
+                where = "prompt"
+    except KeyboardInterrupt:
+        print()
+        return 0
 
 
 def _slash_help():
@@ -1770,12 +1837,7 @@ def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
     if not argv and menu.interactive():
-        from . import home                     # `curieosity` on its own: the arrow-key home screen
-        try:
-            return home.run()
-        except KeyboardInterrupt:
-            print()
-            return 0
+        return _app()                          # `curieosity` on its own: the prompt
     s = sub.add_parser("check", help="read your notes for mistakes, and files that disagree")
     s.add_argument("topic", nargs="*", help="only the notes on this (default: the whole notebook)")
     s.add_argument("--quiet", action="store_true")

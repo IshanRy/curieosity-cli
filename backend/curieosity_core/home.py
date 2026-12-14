@@ -341,9 +341,11 @@ def _art_on() -> bool:
     return opening.fits()
 
 
-def run():
+def run(embedded=False):
+    """The menu screen. `embedded`: opened from the prompt (/home), so leaving it,
+    or choosing Chat, goes back there."""
     cli = _ui()
-    if not _first_run(cli):
+    if not embedded and not _first_run(cli):
         return 0
     last = 0
     while True:
@@ -366,7 +368,7 @@ def run():
             ("Notebook", f"{nb['name']} · switch, new, add files"),
             ("Settings", "models, notes-only, health check"),
         ]
-        rows = items + [("Quit", "")]
+        rows = items + [("Back to the prompt", "/ for every command") if embedded else ("Quit", "")]
         status = (f"{nb['name']} · {n_files} file{'s' if n_files != 1 else ''} · {len(gaps)} open gap"
                   f"{'s' if len(gaps) != 1 else ''}"
                   + (f" · {len(todo)} plan block{'s' if len(todo) != 1 else ''} left today" if plan else ""))
@@ -389,7 +391,7 @@ def run():
             print(cli.red(cli.bold("Cu²⁺")) + "  " + cli.bold(nb["name"]) + cli.dim("   " + status.split(" · ", 1)[-1]))
             print()
             i = pick(rows, start=last, hint=hint)
-        if i is None or i == len(items):
+        if i is None or i == len(items) or (embedded and i == 1):
             menu.clear()
             return 0
         last = i

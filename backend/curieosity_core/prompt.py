@@ -205,6 +205,9 @@ class Prompt:
     def _handle(self, k):
         items = self._listing()
         if k == "ctrl_c":
+            if self.buf:                              # first Ctrl+C clears the line, like a shell
+                self.buf, self.pos, self.hidden = [], 0, False
+                return None
             raise KeyboardInterrupt
         if k == "ctrl_d":
             if not self.buf:

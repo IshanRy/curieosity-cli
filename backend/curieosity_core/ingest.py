@@ -198,6 +198,12 @@ def read_file(path: str, see=None) -> list:
         pages = see(path, pages)
     chunks = chunk(pages)
     if not chunks:
+        # Pieces under 40 characters are dropped as slivers (page numbers, headers), but a
+        # file that is only a line or two is still notes.
+        text = " ".join(" ".join(str(t or "").split()) for _, t in pages).strip()
+        if len(text) >= 10:
+            return [(pages[0][0] if pages else "", text)]
+    if not chunks:
         if path.lower().endswith(".pdf") or path.lower().endswith(IMAGES):
             raise IngestError("No text could be read from this — it's a scan or a picture, and there's no "
                               "OCR here (Mac only: pip install ocrmac) or vision model (`curieosity setup` with "

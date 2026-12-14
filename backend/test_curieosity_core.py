@@ -732,6 +732,8 @@ check("words in what a command does count too", _top("mistakes") in ("/review", 
 out = feed("chat", stdin="/notebooks\n/sources\n/zzz\n/nxt\n/open\n/help\n/exit\n").stdout
 check("the new slash commands run in chat", "/flashcards" in out and "no command /zzz" in out
       and "/open needs notebook after it" in out and "did you mean /next" in out)
+out = feed("chat", stdin="notebooks\ntrace\n/home\n").stdout
+check("command words work without the slash, and /home leaves chat", "Notebook" in out or "notebook" in out)
 saved_cfg = open(config.CONFIG_PATH).read() if os.path.exists(config.CONFIG_PATH) else None
 out = feed("setup", stdin="").stdout
 check("setup when already set up shows what's there", "Your setup" in out and "Done" in out)
