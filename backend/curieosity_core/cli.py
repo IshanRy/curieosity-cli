@@ -150,62 +150,8 @@ def cmd_setup(a):
         print(f"{p['name']}: {LLM(cfg).ping(p)}")
         return
 
-    print(bold("Curieosity setup") + dim(f"  (saved to {config.CONFIG_PATH})\n"))
-    print("How should Curieosity think?\n"
-          "  1  Local models on this computer (Ollama, llama.cpp, LM Studio) — no account, no keys\n"
-          "  2  My own API keys (Groq, Gemini, OpenAI, OpenRouter) — no account\n"
-          "  3  Curieosity's cloud models, with sign-in")
-    choice = _ask_input("Choose 1, 2 or 3", "1")
-    if choice == "3":
-        print(yellow("\nCloud mode isn't built yet — it needs a sign-in page on the website. "
-                     "Pick 1 or 2 for now."))
-        return
-    providers = []
-    if choice == "1":
-        name = _ask_input("Which local server: ollama, mlx, llamacpp or lmstudio", "ollama")
-        pre = config.PRESETS.get(name) or sys.exit(f"unknown: {name}")
-        base = _ask_input("Address", pre["base_url"])
-        small = _ask_input("Small model (routing, checking)", pre["small"])
-        large = _ask_input("Large model (teaching, quizzes)", pre["large"])
-        embed = _ask_input("Embedding model (blank = keyword search only)", pre["embed"])
-        providers.append(config.provider(name, base_url=base, small=small, large=large, embed=embed))
-        if _ask_input("Add an API provider as a fallback when the local one fails? y/n", "n") == "y":
-            choice = "2"
-    if choice == "2":
-        while True:
-            name = _ask_input("Provider: groq, gemini, openai or openrouter (blank to finish)", "")
-            if not name:
-                break
-            if name not in config.PRESETS:
-                print("  unknown provider")
-                continue
-            pre = config.PRESETS[name]
-            env = pre.get("key_env", "")
-            have_env = bool(env and os.environ.get(env))
-            key = "" if have_env else _ask_input(f"  API key (or leave blank and set {env})", "")
-            providers.append(config.provider(
-                name, key=key, small=_ask_input("  Small model", pre["small"]),
-                large=_ask_input("  Large model", pre["large"]),
-                embed=_ask_input("  Embedding model (blank = none)", pre["embed"])))
-    if not providers:
-        print("Nothing set up.")
-        return
-    cfg["providers"] = providers
-    cfg["mode"] = "local" if providers[0]["name"] in config.LOCAL_PRESETS else "keys"
-    print("\nWeb search (optional) uses Firecrawl: your key with the hosted API, or your own instance.")
-    w = _ask_input("Firecrawl address (blank = skip)", "")
-    if w:
-        cfg["web"]["base_url"] = w
-        if "firecrawl.dev" in w and not os.environ.get("FIRECRAWL_API_KEY"):
-            cfg["web"]["key"] = _ask_input("Firecrawl API key", "")
-    else:
-        cfg["web"]["base_url"] = ""
-    config.save(cfg)
-    print()
-    llm = LLM(cfg)
-    for p in providers:
-        print(f"  {p['name']:<10} {llm.ping(p)}")
-    print(green("\nSaved.") + ' Next: curieosity new "a name"   (makes a folder for your notes)')
+    from . import setup as setupmod
+    setupmod.run(sys.modules[__name__])
 
 
 # ── doctor ──────────────────────────────────────────────────────────────────

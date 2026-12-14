@@ -38,12 +38,14 @@ uv tool install --editable --python 3.12 ".[embed]"   # `curieosity` now runs yo
 Then:
 
 ```bash
-export GROQ_API_KEY=...               # or GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY
-curieosity setup --provider groq
-curieosity new "Chem paper 2"              # makes ~/Curieosity/Chem paper 2/ and opens it in Finder
-#   ...drop your notes into that folder (pdf, docx, pptx, txt, md, html)...
-curieosity chat
+curieosity setup     # pick a provider with the arrow keys, paste your key (checked on the spot),
+                     # and name your first notebook; a folder opens for you to drop notes into
+curieosity           # the home screen; or `curieosity chat` to go straight to asking
 ```
+
+Run `curieosity setup` again any time to switch provider, add a backup, change a key or turn on
+web search. For scripts: `curieosity setup --provider groq --key …` (or set `GROQ_API_KEY`) skips
+the questions.
 
 ## The easy way: just type `curieosity`
 

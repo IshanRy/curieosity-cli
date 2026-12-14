@@ -327,7 +327,6 @@ def _first_run(cli):
     if not configured:
         if not opening.fits():
             menu.clear()
-            print(cli.bold("Welcome to Curieosity.") + " First, which models should it use? (You can change this later.)\n")
         run_cmd("setup", wait=False)
         if not config.load().get("providers"):
             return False

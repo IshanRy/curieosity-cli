@@ -73,13 +73,14 @@ def _fit(s: str, width: int) -> str:
 
 
 def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, numbers=True, keys: str = "",
-         left=None, left_w: int = 0):
+         left=None, left_w: int = 0, collapse=False):
     """items: [label] or [(label, detail)]. -> the chosen index, or None (back).
 
     `style` is a dict of colour functions from the CLI: bold, dim, accent.
     `keys` gives each item a letter that chooses it at once (quiz answers: "abcd").
     `left` is a column of art drawn beside the list (the home screen's tile), one
-    pre-coloured string per line, `left_w` characters wide."""
+    pre-coloured string per line, `left_w` characters wide.
+    `collapse`: once answered, the list is wiped and only "title  answer" stays."""
     st = style or {}
     bold, dim, accent = st.get("bold", str), st.get("dim", str), st.get("accent", str)
     rows = [(i, "") if isinstance(i, str) else (i[0], i[1] if len(i) > 1 else "") for i in items]
@@ -127,6 +128,7 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
         sys.stdout.flush()
 
     sys.stdout.write("\x1b[?25l")          # hide the cursor while choosing
+    chosen = None
     try:
         raw = _Raw().__enter__()
         draw(first=True)
@@ -137,17 +139,20 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
             elif k in ("down", "j", "\t"):
                 cur = (cur + 1) % len(rows)
             elif k == "enter":
+                chosen = cur
                 return cur
             elif keys and len(k) == 1 and k.lower() in keys[:len(rows)]:
                 # len 1: "" is "in" every string, and used to pick A on end of input
                 cur = keys.index(k.lower())
                 draw()
+                chosen = cur
                 return cur
             elif k in ("back", "q", "Q"):
                 return None
             elif k.isdigit() and numbers and 1 <= int(k) <= min(9, len(rows)):
                 cur = int(k) - 1
                 draw()
+                chosen = cur
                 return cur
             draw()
     finally:
@@ -155,6 +160,10 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
             raw.__exit__(None, None, None)
         except (NameError, termios.error):
             pass
+        if collapse:
+            sys.stdout.write(f"\x1b[{total + (1 if title else 0)}A\r\x1b[J")
+            answer = accent(rows[chosen][0]) if chosen is not None else dim("cancelled")
+            sys.stdout.write((bold(title) + "  " if title else "  ") + answer + "\n")
         sys.stdout.write("\x1b[?25h")
         sys.stdout.flush()
 
