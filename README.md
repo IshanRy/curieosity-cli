@@ -14,11 +14,12 @@ While the repository is private, that `curl` line answers 404 (GitHub only serve
 public repo without a login). Install from a clone instead, which uses your own git login:
 
 ```bash
-git clone https://github.com/IshanRy/curie-cli ~/curieosity-src
-cd ~/curieosity-src && CURIEOSITY_REPO="file://$HOME/curieosity-src" bash install.sh
+git clone https://github.com/IshanRy/curie-cli ~/curieosity-src && bash ~/curieosity-src/install.sh
 ```
 
-To update: `cd ~/curieosity-src && git pull`, then run the same `bash install.sh` line again.
+After that, `curieosity update` gets the latest version and `curieosity uninstall` removes it: it
+asks whether to keep your notes and settings or delete everything (notebooks and the files in them,
+chats, quizzes, gaps, settings and API keys).
 
 Already have uv or pipx?
 
