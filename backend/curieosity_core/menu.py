@@ -68,6 +68,12 @@ def _read_key() -> str:
         return ch.decode("utf-8", "ignore")
 
 
+def _wrap_plain(s: str, width: int) -> list:
+    """`s` over as many lines of `width` as it needs (never cut off)."""
+    import textwrap
+    return textwrap.wrap(str(s), max(10, width), break_on_hyphens=False) or [""]
+
+
 def _fit(s: str, width: int) -> str:
     return s if len(s) <= width else s[: max(1, width - 1)] + "…"
 
@@ -80,16 +86,21 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
     `keys` gives each item a letter that chooses it at once (quiz answers: "abcd").
     `left` is a column of art drawn beside the list (the home screen's tile), one
     pre-coloured string per line, `left_w` characters wide.
-    `wrap`: long labels go on over more lines instead of being cut off with "…"
-    (quiz options); not with `left`.
+    Long labels and descriptions always go on over more lines; nothing is cut off.
+    (`wrap` is still accepted, for callers that ask for it.)
     `collapse`: once answered, the list is wiped and only "title  answer" stays."""
     st = style or {}
     bold, dim, accent = st.get("bold", str), st.get("dim", str), st.get("accent", str)
     rows = [(i, "") if isinstance(i, str) else (i[0], i[1] if len(i) > 1 else "") for i in items]
     if not rows:
         return None
+    title_lines = 0
     if title:
-        print(bold(title))
+        tw = max(24, shutil.get_terminal_size((80, 24)).columns - 1)
+        head = [ln for part in title.split("\n") for ln in (_wrap_plain(part, tw) if "\x1b" not in part else [part])]
+        for ln in head:
+            print(bold(ln))
+        title_lines = len(head)
     if not interactive():
         for n, (label, detail) in enumerate(rows, 1):
             tag = keys[n - 1].upper() if n <= len(keys) else str(n)
@@ -104,40 +115,45 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
 
     cur = max(0, min(start, len(rows) - 1))
     left = left or []
-    width = shutil.get_terminal_size((80, 24)).columns - 2 - left_w
-    total = max(len(rows) + 1, len(left))
-    wrapped = None
-    if wrap and not left_w:
-        import textwrap
-        wrapped = [textwrap.wrap(label, max(20, width - 6)) or [""] for label, _ in rows]
-        total = sum(len(w) for w in wrapped) + 1
+    drawn = [0]                  # how many lines the last draw took (to go back up over)
 
     def L(n):
         return (left[n] if n < len(left) else " " * left_w) if left_w else ""
 
-    def draw(first=False):
-        if not first:
-            sys.stdout.write(f"\x1b[{total}A")
+    def layout():
+        """Every row as the lines it takes at the terminal's width NOW: a long label goes on
+        over more lines, and a description that won't fit beside it goes underneath.
+        Nothing is cut off."""
+        width = max(24, shutil.get_terminal_size((80, 24)).columns - 1 - left_w)
+        avail = width - 4                                   # "› 1 " in front
+        out = []
         for n, (label, detail) in enumerate(rows):
             num = keys[n].upper() if n < len(keys) else (f"{n + 1}" if numbers and n < 9 else " ")
-            if wrapped is not None:
-                for j, part in enumerate(wrapped[n]):
-                    lead = ((accent("› ") if n == cur else "  ") + dim(num + " ")) if j == 0 else "    "
-                    sys.stdout.write("\x1b[2K" + lead + (bold(part) if n == cur else part) + "\n")
+            mark = (accent("› ") if n == cur else "  ") + dim(num + " ")
+            text = bold if n == cur else (lambda x: x)
+            if len(label) + (2 + len(detail) if detail else 0) <= avail:
+                out.append(mark + text(label) + (dim("  " + detail) if detail else ""))
                 continue
-            lab = _fit(label, width - 6)
-            room = width - 8 - len(lab)
-            det = _fit(detail, room) if detail and room > 6 else ""
-            if n == cur:
-                line = accent("› ") + dim(num + " ") + bold(lab) + (dim("  " + det) if det else "")
-            else:
-                line = "  " + dim(num + " ") + lab + (dim("  " + det) if det else "")
-            sys.stdout.write("\x1b[2K" + L(n) + line + "\n")
-        sys.stdout.write("\x1b[2K" + L(len(rows)) + dim(hint or "↑↓ move · Enter choose · number jumps · q back")
-                         + "\n")
-        for n in range(len(rows) + 1, total if wrapped is None else 0):
-            sys.stdout.write("\x1b[2K" + L(n) + "\n")
+            parts = _wrap_plain(label, avail)
+            out.append(mark + text(parts[0]))
+            out += ["    " + text(x) for x in parts[1:]]
+            out += ["    " + dim(x) for x in (_wrap_plain(detail, avail) if detail else [])]
+        out += [dim(x) for x in _wrap_plain(hint or "↑↓ move · Enter choose · number jumps · q back", width)]
+        return out
+
+    def draw(first=False):
+        lines = layout()
+        total = max(len(lines), len(left))
+        buf = [] if first or not drawn[0] else [f"\x1b[{drawn[0]}A"]
+        for n in range(total):
+            buf.append("\x1b[2K" + L(n) + (lines[n] if n < len(lines) else "") + "\n")
+        for _ in range(drawn[0] - total):               # the menu got shorter (a wider terminal)
+            buf.append("\x1b[2K\n")
+        if drawn[0] > total:
+            buf.append(f"\x1b[{drawn[0] - total}A")
+        sys.stdout.write("".join(buf))
         sys.stdout.flush()
+        drawn[0] = total
 
     sys.stdout.write("\x1b[?25l")          # hide the cursor while choosing
     chosen = None
@@ -173,7 +189,7 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
         except (NameError, termios.error):
             pass
         if collapse:
-            sys.stdout.write(f"\x1b[{total + (1 if title else 0)}A\r\x1b[J")
+            sys.stdout.write(f"\x1b[{drawn[0] + title_lines}A\r\x1b[J")
             answer = accent(rows[chosen][0]) if chosen is not None else dim("cancelled")
             sys.stdout.write((bold(title) + "  " if title else "  ") + answer + "\n")
         sys.stdout.write("\x1b[?25h")

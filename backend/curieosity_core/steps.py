@@ -257,6 +257,10 @@ class QuietView:
                 if not self.doing:
                     continue
                 el = f"{time.time() - self.t0:.0f}s"
-                self.out.write("\r\x1b[2K" + _c("2", f"{'⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[frame % 10]} {self.doing}… {el}"))
+                text = f"{'⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[frame % 10]} {self.doing}… {el}"
+                room = max(8, shutil.get_terminal_size((80, 24)).columns - 1)
+                if len(text) > room:        # one line, always: it is redrawn in place
+                    text = text[:room - 1] + "…"
+                self.out.write("\r\x1b[2K" + _c("2", text))
                 self.out.flush()
                 self.shown = True

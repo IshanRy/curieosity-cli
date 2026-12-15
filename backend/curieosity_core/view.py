@@ -22,7 +22,7 @@ GUTTER = "│ "
 
 
 def answer_width() -> int:
-    return max(30, min(98, look.width() - 3))
+    return max(16, min(98, look.width() - 3))
 
 
 def wrap_tokens(tokens: list, width: int) -> list:
@@ -251,7 +251,12 @@ class TurnView:
             from .steps import DOING
             el = f"{time.time() - self.t0:.0f}s"
             what = self.warn or DOING.get(self.agent, "working")
-            self.screen.draw(["  " + look.fg("dim", f"{SPIN[frame % len(SPIN)]} {what}… {el}")])
+            # One line, always: it is redrawn in place, and a line that wrapped would leave a copy.
+            text = f"{SPIN[frame % len(SPIN)]} {what}… {el}"
+            room = max(8, look.width() - 3)
+            if len(text) > room:
+                text = text[:room - 1] + "…"
+            self.screen.draw(["  " + look.fg("dim", text)])
             return
         if not self.steps or not self.show_chain:
             return

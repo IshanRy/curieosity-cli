@@ -726,7 +726,7 @@ check("and rebuilds the plan from the result", "rebuilding your study plan" in o
 check("a wrong answer is diagnosed into a real belief, not 'Picked X'",
       "reversed the gradient" in out or "Thinks water moves" in run("gaps").stdout)
 out = run("gaps").stdout
-check("gaps show where they are on the check-up ladder", "where it's at" in out and "not got right yet" in out)
+check("gaps show where they are on the check-up ladder", "not got right yet" in out and "seen" in out)
 check("the same belief from three questions is one gap, counted three times",
       out.count("Thinks water moves from low to high") == 1)
 out = feed("flashcards", "osmosis", "-n", "3", stdin="\ny\n\nn\n\ny\n\ny\n").stdout
@@ -1194,6 +1194,18 @@ _p3 = subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), "setu
 check("setup with a refused key says so, doesn't save it, and exits 1", _p3.returncode == 1
       and "Not saved" in _p3.stdout and "Saved" not in _p3.stdout.replace("Not saved", "")
       and "lmstudio" in open(os.path.join(_h2, "config.json")).read())
+# ── nothing cut off ───────────────────────────────────────────────────────
+_long = ("Thinks that the rate of an enzyme-controlled reaction keeps increasing for every rise in temperature, "
+         "with no optimum at all")
+c.store.add_misconception(_long, topic="enzymes")
+c.store.db.commit()
+out = run("gaps").stdout
+check("a long gap is shown whole in `gaps`, not cut at a fixed length", " ".join(out.split()).count(_long) == 1)
+from curieosity_core import prompt as _pr  # noqa: E402
+check("the popup's wrapping keeps every word, within the width",
+      " ".join(_pr._wrap_w("one question per topic, then a plan, extraordinarilylongwordhere", 12)).replace(" ", "")
+      == "onequestionpertopic,thenaplan,extraordinarilylongwordhere"
+      and all(len(x) <= 12 for x in _pr._wrap_w("one question per topic, then a plan, extraordinarilylongwordhere", 12)))
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))

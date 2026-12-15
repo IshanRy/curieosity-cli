@@ -74,7 +74,10 @@ pink = lambda s: look.fg("pink", s)      # noqa: E731
 
 
 def _wrap(text, indent=""):
-    width = min(100, max(40, (os.get_terminal_size().columns if _TTY else 100) - 2))
+    # The terminal's own width whenever there is a terminal (colour or not); 100 in a pipe.
+    import shutil
+    cols = shutil.get_terminal_size((102, 24)).columns if sys.stdout.isatty() else 102
+    width = min(100, max(16, cols - 2 - 0))
     out = []
     for para in str(text).split("\n"):
         out.append(textwrap.fill(para, width, initial_indent=indent, subsequent_indent=indent,
@@ -695,7 +698,7 @@ def _run_action(c, action, session_debug):
         n, topic = action.get("count") or (5 if kind == "quiz" else 10), action.get("topic") or ""
         what = (f"{n}-question quiz" if kind == "quiz" and n > 1 else
                 "practice question" if kind == "quiz" else f"{n} flashcards")
-        if not asked and _ask_input(f"\nWant a {what} on {topic[:60]!r}? y/n", "y", eof="n") != "y":
+        if not asked and _ask_input(f"\nWant a {what} on {topic!r}? y/n", "y", eof="n") != "y":
             return
         if kind == "quiz":
             diff = action.get("difficulty") if action.get("difficulty") in quizmod.DIFFICULTY else "medium"
@@ -711,7 +714,7 @@ def _run_action(c, action, session_debug):
     elif kind == "web":
         if not config.web_url(c.cfg):
             print(dim("(web search isn't set up — `curieosity setup` to add Firecrawl)"))
-        elif asked or _ask_input(f"\nSearch the web for {action['query'][:60]!r}? y/n", "n", eof="n") == "y":
+        elif asked or _ask_input(f"\nSearch the web for {action['query']!r}? y/n", "n", eof="n") == "y":
             _web(c, action["query"], add=2)
 
 
@@ -924,13 +927,13 @@ def _welcome(c, nb):
     elif todo:
         tip = (f"today's plan: {todo[0][1]['activity']} {todo[0][1]['topic']}", "/plan today")
     elif never:
-        tip = (f"re-learn a gap: {never[0]['description'][:50]}", f"/fix {never[0]['id']}")
+        tip = (f"re-learn a gap: {never[0]['description']}", f"/fix {never[0]['id']}")
     elif not plan:
         tip = ("find your weak spots and get a study plan", "/diagnostic")
     else:
         tip = ("test yourself", "/quiz")
     print(bold("Curieosity") + dim("  " + status))
-    print(look.fg("blue", "★ ") + tip[0] + dim("  →  ") + look.fg("blue", tip[1]))
+    print(look.fg("blue", "★ ") + _wrap(tip[0] + "  →  " + tip[1], "  ").lstrip())
     print(dim("Ask anything about your notes, or type / for commands. /home for the menu, /exit to quit."))
 
 
@@ -1079,23 +1082,22 @@ def _gaps(st, show_all):
         return
     names = {nb["id"]: nb["name"] for nb in st.notebooks()}
     rows = sorted(rows, key=Store.urgency)
-    print(dim("   id  gap" + " " * 49 + "where it's at" + " " * 22 + "seen"))
     for g in rows:
         done = g["resolved_at"] is not None
         status = Store.status(g)
         tint = (yellow if "due" in status else dim if done else (lambda x: x))
-        line = (f"  {g['id']:>3}  " + g["description"][:52].ljust(52)
-                + "  " + tint(status.ljust(34)) + dim(f" {g['seen']}×"))
-        print(line)
+        # Header, then the whole gap, wrapped to the terminal: nothing cut off.
+        print(bold(f"\n  #{g['id']}  ") + tint(status) + dim(f" · seen {g['seen']}×"))
+        print(_wrap(g["description"], "      "))
         meta = []
         if g["notebook_id"] in names:
             meta.append(names[g["notebook_id"]])
         if g["origin"]:
             meta.append(f"from {g['origin']}")
-        if g["correction"]:
-            meta.append("fix: " + g["correction"][:90])
         if meta:
-            print(dim("       " + " · ".join(meta)))
+            print(dim(_wrap(" · ".join(meta), "      ")))
+        if g["correction"]:
+            print(dim(_wrap("right idea: " + g["correction"], "      ")))
     print(dim("\n  Each right answer books the next check: 2 days, then 7, 21 and 60; pass that and it retires."
               "\n  Wrong again starts it over. At most 3 check-ups a day, in `curieosity quiz --gaps`."
               "\n  Re-teach one: curieosity fix <id>   Close one by hand: curieosity gaps --resolve <id>"))
@@ -1455,7 +1457,7 @@ def cmd_next(a):
                    key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nb["id"], Store.urgency(g)[1:]))
     if never:
         g = never[0]
-        tips.append((f"re-learn gap #{g['id']}: {g['description'][:70]}", _hint(f"curieosity fix {g['id']}", f"/fix {g['id']}")))
+        tips.append((f"re-learn gap #{g['id']}: {g['description']}", _hint(f"curieosity fix {g['id']}", f"/fix {g['id']}")))
     if not plan:
         has_evidence = any(at for _q, at in c.store.quizzes_for(nb["id"]))
         tips.append(("take the diagnostic, so the plan knows your weak spots" if not has_evidence
@@ -1466,7 +1468,7 @@ def cmd_next(a):
     if not tips:
         tips.append(("you're on top of it — test yourself on something", _hint("curieosity quiz", "/quiz")))
     for i, (what, how) in enumerate(tips[:3], 1):
-        print(f"  {i}. {what}\n     " + dim(how))
+        print(f"  {i}. " + _wrap(what, "     ").lstrip() + "\n" + dim(_wrap(how, "     ")))
 
 
 # ── web ─────────────────────────────────────────────────────────────────────

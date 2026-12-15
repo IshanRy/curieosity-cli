@@ -105,6 +105,30 @@ def _w(s: str) -> int:
     return sum(_cw(c) for c in s)
 
 
+def _wrap_w(s: str, width: int) -> list:
+    """`s` over as many lines of `width` display columns as it needs."""
+    width = max(8, width)
+    lines, cur = [], ""
+    for word in str(s).split():
+        while _w(word) > width:                          # one word longer than the line
+            room = width - _w(cur) - (1 if cur else 0)
+            if room < 4 and cur:
+                lines.append(cur)
+                cur = ""
+                continue
+            cut = room if cur else width
+            lines.append((cur + " " if cur else "") + word[:cut])
+            cur, word = "", word[cut:]
+        if cur and _w(cur) + 1 + _w(word) > width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = (cur + " " + word) if cur else word
+    if cur:
+        lines.append(cur)
+    return lines or [""]
+
+
 def _clip(s: str, width: int) -> str:
     out, n = [], 0
     for ch in s:
@@ -342,13 +366,23 @@ class Prompt:
             top = max(0, min(self.sel - MAX_SHOWN + 1, len(items) - MAX_SHOWN))
             shown = items[top:top + MAX_SHOWN]
             namew = min(28, max(_w(c[0] + (" " + c[1] if c[1] else "")) for c, _ in shown))
-            for i, (cmd, pos) in enumerate(shown, start=top):
-                out.append("\r\n" + self._row(cmd, pos, i == self.sel, namew, W - 1))
-                end_row += 1
+            # As many rows as fit under the prompt (a wrapped row takes several lines),
+            # always including the chosen one.
+            room = max(3, shutil.get_terminal_size((80, 24)).lines - end_row - 3)
+            rows = [(i, self._row(cmd, pos, i == self.sel, namew, W - 1)) for i, (cmd, pos) in
+                    enumerate(shown, start=top)]
+            while len(rows) > 1 and sum(len(r) for _, r in rows) > room:
+                rows.pop(0 if rows[-1][0] == self.sel else -1)
+            for _, lines in rows:
+                for ln in lines:
+                    out.append("\r\n" + ln)
+                    end_row += 1
+            shown = rows
             more = len(items) - len(shown)
             hint = "↑↓ choose · Tab fill in · Enter run · Esc hide" + (f" · {more} more" if more else "")
-            out.append("\r\n  " + self.dim(_clip(hint, W - 3)))
-            end_row += 1
+            for ln in _wrap_w(hint, W - 3):
+                out.append("\r\n  " + self.dim(ln))
+                end_row += 1
         if final:
             out.append("\r\n")
             self.row = 0
@@ -370,6 +404,8 @@ class Prompt:
         label = shown + (" " + self.dim(args) if args else "")
         pad = " " * max(1, namew - label_w + 2)
         room = width - 4 - max(label_w, namew) - 2
-        desc = self.dim(_clip(what, room)) if room > 8 else ""
         mark = self.accent("› ") if chosen else "  "
-        return "  " + mark + label + pad + desc
+        if _w(what) <= room:                           # fits beside the command
+            return ["  " + mark + label + pad + self.dim(what)]
+        # Doesn't: the description goes underneath, as many lines as it needs. Nothing cut.
+        return ["  " + mark + label] + ["      " + self.dim(x) for x in _wrap_w(what, width - 6)]

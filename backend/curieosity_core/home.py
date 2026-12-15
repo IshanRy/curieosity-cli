@@ -84,7 +84,7 @@ def suggestion(c, nb, plan, todo, gaps):
     never = [g for g in gaps if not (g["step"] or 0)]
     if never:
         g = never[0]
-        return (f"Fix a gap: {g['description'][:60]}", lambda: run_cmd("fix", g["id"]))
+        return (f"Fix a gap: {g['description']}", lambda: run_cmd("fix", g["id"]))
     if not plan:
         has_quiz = any(at for _q, at in c.store.quizzes_for(nb["id"]))
         if not has_quiz:
@@ -227,7 +227,7 @@ def gaps_menu(c, nb):
             print(cli.green("\nNo open gaps. ") + cli.dim("Wrong quiz answers and wrong statements in chat land here."))
             menu.pause(cli.dim)
             return
-        rows = [(g["description"][:70], f"{Store.status(g)} · seen {g['seen']}×") for g in open_[:20]]
+        rows = [(g["description"], f"{Store.status(g)} · seen {g['seen']}×") for g in open_[:20]]
         i = pick(rows + ["See all of them, with history"], title=f"\n{len(open_)} open gaps — most urgent first")
         if i is None:
             return
@@ -372,7 +372,7 @@ def run(embedded=False):
         status = (f"{nb['name']} · {n_files} file{'s' if n_files != 1 else ''} · {len(gaps)} open gap"
                   f"{'s' if len(gaps) != 1 else ''}"
                   + (f" · {len(todo)} plan block{'s' if len(todo) != 1 else ''} left today" if plan else ""))
-        hint = "↑↓ move · Enter choose · 1–9 jump · q quit"
+        hint = "↑↓ move · Enter choose · 1–9 jump · " + ("q back to the prompt" if embedded else "q quit")
         art = _art_on()
         menu.clear()
         if art:
