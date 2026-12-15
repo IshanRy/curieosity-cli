@@ -261,7 +261,8 @@ def credit_matching(curieosity, about: str) -> list:
 def diagnose(curieosity, item: dict, chosen: str) -> dict:
     """Name the belief behind one wrong multiple-choice answer.
     -> {gap, why} (falls back to a plain description if no model answers)."""
-    fallback = {"gap": f"Picked “{chosen}” for: {item['question']}", "why": ""}
+    fallback = {"gap": f"Not named yet: chose “{chosen}” for “{item['question'][:90]}”", "why": "",
+                "failed": True}
     q = {"id": 1, "question": item["question"], "options": item.get("options", []),
          "your_answer": chosen, "correct_answer": item.get("answer", ""),
          "difficulty": item.get("difficulty", "")}
@@ -281,6 +282,46 @@ def diagnose(curieosity, item: dict, chosen: str) -> dict:
     if len(gap) < 8 or gap.endswith("?"):
         return fallback
     return {"gap": gap, "why": why}
+
+
+def rediagnose(curieosity, limit: int = 3) -> int:
+    """Name the quiz mistakes that no model could name when they happened (the provider was
+    out of requests, or a reply was unreadable) — and the old "Picked X for: …" labels.
+    Each one that gets a real belief is filed the usual way (counted again if it's a gap
+    on record already). -> how many were named. Never raises."""
+    named = 0
+    for g in curieosity.store.pending_misconceptions(limit):
+        try:
+            data = json.loads(g["pending"]) if g["pending"] else _from_label(curieosity, g["description"])
+        except (TypeError, ValueError):
+            data = None
+        if not data:
+            continue
+        d = diagnose(curieosity, data["item"], data["chosen"])
+        if d.get("failed"):
+            break                                   # still no model: try again another time
+        curieosity.store.delete_misconception(g["id"])
+        record(curieosity, d["gap"], data["item"].get("explanation")
+               or f"The answer is {data['item'].get('answer', '')}.", origin="quiz", topic=g["topic"] or "",
+               why=d["why"])
+        named += 1
+    return named
+
+
+def _from_label(curieosity, description):
+    """The quiz item behind an old 'Picked “X” for: <question>' label, from the saved quizzes."""
+    m = re.match(r"Picked “(.*?)” for: (.*)$", description or "", re.S)
+    if not m:
+        return None
+    chosen, question = m.group(1), m.group(2).strip()
+    for q in curieosity.store._all("SELECT items FROM quizzes ORDER BY id DESC LIMIT 300"):
+        try:
+            for it in json.loads(q["items"] or "[]"):
+                if str(it.get("question", "")).strip() == question:
+                    return {"item": it, "chosen": chosen}
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def review_day(curieosity, since: float) -> dict:

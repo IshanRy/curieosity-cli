@@ -31,9 +31,10 @@ Finding where a bad answer came from:
 Swap tests for one run: CURIEOSITY_SMALL=… / CURIEOSITY_LARGE=… (another model in that tier),
 CURIEOSITY_SKIP=review,router_answer,gaps (turn steps off). Traces live in ~/.curieosity/traces.
 
-Every message shows its steps live (route, find, write, check, remember): which
-model, tokens in and out, time, rate-limit waits, and why anything failed.
---quiet hides them; in chat, /steps toggles them. --debug adds the full trace.
+While a message is answered, one line says what's happening. With /steps on (or
+CURIEOSITY_STEPS=1) every step is shown live instead (route, find, write, check, remember):
+which model, tokens in and out, time, rate-limit waits, and why anything failed.
+--quiet hides even the status line. --debug adds the full trace.
 
 Notebooks: Curieosity reads whatever is in the open notebook's folder, every time —
 add, change or delete files there and it notices. Quizzes are saved as Markdown
@@ -44,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import textwrap
 import time
@@ -107,14 +109,48 @@ def _curieosity(need_model=True) -> Curieosity:
 _LAST = None
 
 
+def _steps_on(c) -> bool:
+    """Whether to show the developer's view of each step (models, tokens, budgets, flags).
+    Off for students; /steps turns it on (and it stays on), so does CURIEOSITY_STEPS=1."""
+    env = os.environ.get("CURIEOSITY_STEPS", "").lower()
+    if env in ("1", "on", "yes", "true"):
+        return True
+    if env in ("0", "off", "no", "false"):
+        return False
+    return bool((c.cfg or {}).get("show_steps"))
+
+
 def _watch(c, quiet=False):
-    """Show every step of every message live (see steps.py). Returns the view, or None."""
+    """Show what's happening while models work. Returns the view, or None (quiet).
+    /steps on: every step with its model and tokens (steps.py). Off: one friendly line."""
     if quiet:
         c.llm.on_event = None
         return None
-    view = StepView()
+    from .steps import QuietView
+    view = StepView() if _steps_on(c) else QuietView()
     c.llm.on_event = view.on_event
     return view
+
+
+_FAILED = [False]       # set by _fail(): the command didn't do what was asked -> exit status 1
+
+
+def _fail(msg) -> None:
+    print(red(str(msg)))
+    _FAILED[0] = True
+
+
+def _short_err(e) -> str:
+    """A failed call, said once and readably: which models, and why, without raw JSON."""
+    text = str(e).replace("Every model failed — ", "")
+    parts = [p.strip() for p in text.split(";") if p.strip()]
+    seen, out = set(), []
+    for p in parts:
+        p = re.sub(r"\{.*", "", p).strip(" :(")          # any JSON a provider sent back
+        if p and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return "; ".join(out) or text[:200]
 
 
 def _print_trace(trace):
@@ -145,9 +181,18 @@ def cmd_setup(a):
             cfg["web"]["base_url"] = a.web_url
         if a.web_key:
             cfg["web"]["key"] = a.web_key
+        status = LLM({"providers": [p]}).ping(p)
+        if status != "ok" and ("refused" in status or "not accepted" in status or "isn't allowed" in status
+                               or status.startswith("no key")):
+            _fail(f"Not saved: {p['name']} — {status}")
+            return
         config.save(cfg)
-        print(f"Saved. Provider chain: {' → '.join(q['name'] for q in cfg['providers'])}")
-        print(f"{p['name']}: {LLM(cfg).ping(p)}")
+        if status == "ok":
+            print(green("✓ Saved. ") + f"{p['name']} works. Chain: {' → '.join(q['name'] for q in cfg['providers'])}")
+        else:
+            print(yellow(f"Saved, but {p['name']} isn't working right now: {status}"))
+            print(dim("  Fix that (start it, or check the address), then run: curieosity doctor"))
+            _FAILED[0] = True
         return
 
     from . import setup as setupmod
@@ -327,6 +372,8 @@ def _show_event(e):
         print(dim(f"  - {name}  gone from the folder, removed"))
     elif k == "failed":
         print(red("  ✗ ") + f"{name}  {e.get('error')}")
+    elif k == "skipped":
+        print(yellow("  ! ") + f"{name}  " + dim(e.get("error", "skipped")))
     elif k == "embedded":
         print(dim(f"  embedded {e['chunks']} older passages for search by meaning"))
 
@@ -513,6 +560,16 @@ def _show_turn(c, r, debug, tv=None):
     from . import pen
     styled = look.depth() > 0
     lines_up = tv.answer_lines if tv else 0
+    if r.get("error"):
+        # Said once, readably: which models and why, never the provider's raw JSON.
+        why = _short_err(r["error"])
+        print(red("Couldn't get an answer: ") + why)
+        if "daily limit" in why:
+            print(dim("  The free daily allowance is used up. A backup provider (" + _hint("curieosity setup", "/setup")
+                      + " → Add a backup provider) answers when this happens."))
+        if debug:
+            _print_trace(r.get("trace"))
+        return None
     if r.get("discard_stream") and lines_up:
         _wipe_answer(lines_up, "↑ that draft didn't come from your notes, so it was withdrawn")
         lines_up = 0
@@ -539,10 +596,11 @@ def _show_turn(c, r, debug, tv=None):
         if corrected:
             _correction_summary(first, answer)
         elif not rv.get("applied"):
-            print(look.fg("pink", "✎ reviewer: " + (rv.get("note") or "some of that isn't in your notes")))
+            print(look.fg("pink", "✎ Heads up: part of that isn't backed by your notes"
+                          + (f" — {rv['note']}" if rv.get("note") else "")))
     for claim, right in (rv or {}).get("notes_wrong") or []:
         print(look.fg("pink", f"✎ your notes may be wrong here: they say \"{claim}\" — {right}"))
-    if rv and rv.get("taught") is False:
+    if rv and rv.get("taught") is False and _steps_on(c):
         print(look.fg("pink", "✎ reviewer: that reply didn't really teach it — ask again, or try a quiz"))
     g = r.get("gap")
     if g:
@@ -552,7 +610,7 @@ def _show_turn(c, r, debug, tv=None):
     from . import tracefile
     n = len(tracefile.pipeline_flags(c.last_pipeline or {})) + sum(
         len(tracefile.call_flags(x)) for x in r.get("trace") or [])
-    if n:
+    if n and _steps_on(c):
         print(look.fg("dim", f"⚑ {n} thing{'s' if n != 1 else ''} looked off in that turn — /trace to see"))
     return r.get("action")
 
@@ -606,7 +664,7 @@ def _turn(c, msg, sid, quiet, debug):
     """Ask one message with the live chain and the streamed answer (in a terminal),
     or the step log (piped). -> the turn's result"""
     if look.depth() > 0 and sys.stdout.isatty():
-        tv = view.TurnView(show_chain=not quiet)
+        tv = view.TurnView(show_chain=not quiet and _steps_on(c), simple=not quiet)
         old = c.llm.on_event
         c.llm.on_event, c.on_answer = tv.on_event, tv.on_text
         print()
@@ -663,9 +721,20 @@ def cmd_ask(a):
     _watch(c, a.quiet)
     r, tv = _turn(c, " ".join(a.question), None, a.quiet, a.debug)
     _run_action(c, _show_turn(c, r, a.debug, tv), a.debug)
+    if r.get("error"):
+        return 1
 
 
 def cmd_chat(a):
+    global _IN_CHAT
+    was, _IN_CHAT = _IN_CHAT, True
+    try:
+        return _chat(a)
+    finally:
+        _IN_CHAT = was
+
+
+def _chat(a):
     c = _curieosity()
     nb = _notebook(c)
     sid = c.store.new_session()
@@ -724,8 +793,12 @@ def cmd_chat(a):
             print(dim("new conversation"))
             continue
         if word == "/steps":
-            view = _watch(c, quiet=view is not None)
-            print(dim(f"steps {'on' if view else 'off'}"))
+            cfg = config.load()
+            cfg["show_steps"] = c.cfg["show_steps"] = not _steps_on(c)
+            config.save(cfg)
+            view = _watch(c)
+            print(dim("steps on: each model call, with its model, tokens and timing (/steps again hides them)"
+                      if cfg["show_steps"] else "steps off"))
             continue
         if word == "/debug":
             debug = not debug
@@ -914,14 +987,14 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
     except (ValueError, NoModel, planner.PlanError) as e:
         if view:
             view.end()
-        print(red(str(e)))
+        _fail(str(e))
         return
     if view:
         view.end()
     if debug:
         _print_trace(c.llm.trace[start:])
     if not q["items"]:
-        print(red("The model didn't write any usable questions. Try again, or a larger model."))
+        _fail("The model didn't write any usable questions. Try again, or a larger model.")
         return
     qid = c.store.add_quiz(q["topic"], q["items"])
     if kind != "quiz":
@@ -935,7 +1008,7 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
         try:
             path = nbmod.write_quiz(nb, q["topic"], difficulty, q["items"], answers, score)
         except OSError as e:
-            print(red(f"couldn't save the quiz: {e}"))
+            _fail(f"couldn't save the quiz: {e}")
             return
         c.store.set_quiz_file(qid, path)
         print(dim(f"saved: {os.path.relpath(path, nb['path'])}"))
@@ -967,7 +1040,10 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
                 print(_wrap(m["why"], "     "))
             elif m["explanation"]:
                 print(_wrap(m["explanation"], "     "))
-            if m["gap"]:
+            if m["gap"] and m["gap"].get("pending"):
+                print(dim("     (no model could name the mistake behind this right now — it's kept, and "
+                          "named the next time one answers)"))
+            elif m["gap"]:
                 g = m["gap"]
                 print(pink(f"     saved to your gaps: #{g['id']} {g['description']}"
                           + ("  (came back — re-opened)" if g.get("reopened") else
@@ -1027,6 +1103,13 @@ def _gaps(st, show_all):
 
 def cmd_gaps(a):
     st = Store()
+    if st.pending_misconceptions(1):
+        try:
+            c = _curieosity()
+            gapmod.rediagnose(c)
+            c.store.db.commit()
+        except SystemExit:
+            pass
     if a.resolve:
         print("Closed." if st.resolve_misconception(a.resolve) else "No open gap with that id.")
         return
@@ -1046,8 +1129,13 @@ def _show_plan(plan, done, days_ahead=7, fresh=False):
         print(_wrap("Strategy: " + plan["strategy"], "  "))
     print()
     for t in plan.get("topics", []):
-        known = dim("not tested") if t.get("mastery") is None else (
-            f"{round(t['mastery'])}% known" + dim(f" ({t.get('answered', 0)} answered)"))
+        n, r = t.get("answered") or 0, t.get("right")
+        if not n or t.get("mastery") is None:
+            known = dim("not tested")
+        elif n < 5 and r is not None:      # too few to make a percentage mean anything
+            known = f"{r} of {n} right"
+        else:
+            known = f"{round(t['mastery'])}% right" + dim(f" ({n} answered)")
         print(f"  {t['order']:>2}. {bold(t['topic'])}  " + _PRI[t["priority"]](t["priority"])
               + f"  {known}  " + dim(f"{t['minutes']} min over {t['sessions']} session"
                                    + ("s" if t["sessions"] != 1 else "")))
@@ -1084,9 +1172,27 @@ def _today_blocks(plan, done):
     return out
 
 
-_ACTIVITY_CMD = {"learn": 'curieosity chat   (ask: "teach me {t}")', "quiz": 'curieosity quiz "{t}"',
-                 "flashcards": 'curieosity flashcards "{t}"', "review": 'curieosity quiz "{t}"',
-                 "test": "curieosity diagnostic"}
+_SHELL_CMD = {"learn": 'curieosity chat   (ask: "teach me {t}")', "quiz": 'curieosity quiz "{t}"',
+              "flashcards": 'curieosity flashcards "{t}"', "review": 'curieosity quiz "{t}"',
+              "test": "curieosity diagnostic"}
+# The same, said inside chat, where "run curieosity chat" makes no sense.
+_CHAT_CMD = {"learn": 'just ask: "teach me {t}"', "quiz": "/quiz {t}", "flashcards": "/flashcards {t}",
+             "review": "/quiz {t}", "test": "/diagnostic"}
+_IN_CHAT = False         # True while the chat prompt is running, so hints name /commands
+
+
+class _ActivityCmd(dict):
+    def get(self, k, default=None):
+        table = _CHAT_CMD if _IN_CHAT else _SHELL_CMD
+        return table.get(k, ('just ask about it' if _IN_CHAT else default))
+
+
+_ACTIVITY_CMD = _ActivityCmd()
+
+
+def _hint(shell: str, slash: str) -> str:
+    """How to run something, said the way that works where the student is."""
+    return slash if _IN_CHAT else shell
 
 
 def cmd_plan(a):
@@ -1109,20 +1215,29 @@ def cmd_plan(a):
             _show_plan(plan, done, fresh=True)
             print(dim(f"\nsaved: {config.GENERATED}/Study plan.md"))
             return
+        if plan is not None:
+            planner.refresh(c, nb, plan)     # quizzes taken since it was built count too
         if verb == "show":
             _show_plan(plan, done, days_ahead=a.days_ahead)
+            if plan.get("changed"):
+                print(dim(f"  Your quiz results on {len(plan['changed'])} topic"
+                          f"{'s' if len(plan['changed']) != 1 else ''} changed since this plan was made. "
+                          + ("/plan new" if _IN_CHAT else "curieosity plan new")
+                          + " rebuilds it around them."))
             return
         if verb == "today":
             todo = _today_blocks(plan, done)
             if not todo:
-                print(green("Nothing left for today. ") + dim("curieosity plan shows the days ahead."))
+                print(green("Nothing left for today. ") + dim(_hint("curieosity plan", "/plan")
+                                                               + " shows the days ahead."))
                 return
             for i, (day, b) in enumerate(todo, 1):
                 late = day["date"] < time.strftime("%Y-%m-%d")
                 print(f"  {i}. {bold(b['activity'])} {b['topic']}" + dim(f"  {b['minutes']} min")
                       + (yellow("  (from " + day["date"][5:] + ")") if late else ""))
                 print(dim("     " + _ACTIVITY_CMD.get(b["activity"], "curieosity chat").format(t=b["topic"])))
-            print(dim("\n  Mark one done: curieosity plan done <number>   (or: curieosity plan done all)"))
+            print(dim("\n  Mark one done: " + _hint("curieosity plan done <number>   (or: curieosity plan done all)",
+                                                    "/plan done <number>   (or: /plan done all)")))
             return
         if verb == "done":
             todo = _today_blocks(plan, done)
@@ -1185,10 +1300,12 @@ def cmd_flashcards(a):
     except (ValueError, NoModel) as e:
         if view:
             view.end()
-        print(red(str(e)))
+        _fail(str(e))
         return
     if view:
         view.end()
+    if deck.get("short"):
+        print(yellow(f"Only {len(deck['cards'])} of the {a.n} cards you asked for: {deck['short']}."))
     known = {}
     if not a.no_review:
         print(dim("Enter to flip · then y if you knew it, n if not · q to stop"))
@@ -1224,12 +1341,17 @@ def cmd_fix(a):
     c = _curieosity()
     nb = _notebook(c)
     _watch(c, a.quiet)
+    gapmod.rediagnose(c)
     if a.id:
         gap = c.store.misconception(a.id)
         if not gap or gap["resolved_at"] is not None:
             sys.exit(f"No open gap #{a.id}. See them with: curieosity gaps")
+        if gap["pending"] or gap["description"].startswith("Picked “"):
+            sys.exit(f"Gap #{a.id} hasn't been named yet (no model could, when it happened), so there's "
+                     "nothing to re-teach yet. Try again once a model is answering.")
     else:
-        open_ = c.store.open_misconceptions(limit=200)
+        open_ = [g for g in c.store.open_misconceptions(limit=200)
+                 if not g["pending"] and not g["description"].startswith("Picked “")]
         if not open_:
             print("No open gaps — nothing to fix.")
             return
@@ -1251,13 +1373,14 @@ def cmd_fix(a):
         except NoModel as e:
             if view:
                 view.end()
-            print(red(f"No model answered: {e}"))
+            _fail(f"No model answered: {_short_err(e)}")
             return
         if view:
             view.end()
         print(dim(f"\n— {reteach.STYLE_NAME.get(tag, tag)} —\n") + _wrap(text))
         if not item:
-            print(dim("\n(no check question came back — ask about it in curieosity chat)"))
+            print(dim("\n(no check question came back that a second model agreed was right, so this one isn't "
+                      "marked — ask about it in chat instead)"))
             return
         print("\n" + bold("Check: ") + _wrap(item["question"]))
         letters = "ABCD"[:len(item["options"])]
@@ -1287,13 +1410,18 @@ def cmd_review(a):
     _watch(c, a.quiet)
     since = gapmod.start_of_today() - 86400 * max(0, a.days - 1)
     try:
+        gapmod.rediagnose(c)
         r = gapmod.review_day(c, since)
     except NoModel as e:
-        print(red(f"No model answered: {e}"))
-        return
+        print(red(f"No model answered: {_short_err(e)}"))
+        return 1
     if not r["mistakes"]:
         print("No mistakes on record " + ("today." if a.days == 1 else f"in the last {a.days} days."))
         return
+    if not r["areas"]:
+        print(yellow(f"{r['mistakes']} mistakes on record, but the model didn't send back anything usable "
+                     "to group them. Nothing was saved — try again in a minute."))
+        return 1
     print(bold(f"\n{r['mistakes']} mistakes, ") + f"{len(r['areas'])} thing{'s' if len(r['areas']) != 1 else ''} behind them:\n")
     lines = [f"# Review: {time.strftime('%d %b %Y')}", "", f"{r['mistakes']} mistakes.", ""]
     for i, ar in enumerate(r["areas"], 1):
@@ -1310,6 +1438,7 @@ def cmd_review(a):
 def cmd_next(a):
     c = _curieosity(need_model=False)
     nb = _notebook(c)
+    gapmod.rediagnose(c)
     plan, done, _ = planner.current(c, nb)
     tips = []
     if plan:
@@ -1321,21 +1450,21 @@ def cmd_next(a):
     checks = c.store.due_checkups()
     if checks:
         tips.append((f"{len(checks)} gap check-up{'s' if len(checks) != 1 else ''} due — a quick question each",
-                     "curieosity quiz --gaps"))
+                     _hint("curieosity quiz --gaps", "/quiz gaps")))
     never = sorted((g for g in c.store.open_misconceptions(limit=200) if not (g["step"] or 0)),
                    key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nb["id"], Store.urgency(g)[1:]))
     if never:
         g = never[0]
-        tips.append((f"re-learn gap #{g['id']}: {g['description'][:70]}", f"curieosity fix {g['id']}"))
+        tips.append((f"re-learn gap #{g['id']}: {g['description'][:70]}", _hint(f"curieosity fix {g['id']}", f"/fix {g['id']}")))
     if not plan:
         has_evidence = any(at for _q, at in c.store.quizzes_for(nb["id"]))
         tips.append(("take the diagnostic, so the plan knows your weak spots" if not has_evidence
                      else "make a study plan from your notes and quiz results",
-                     "curieosity diagnostic" if not has_evidence else "curieosity plan new"))
+                     _hint("curieosity diagnostic", "/diagnostic") if not has_evidence else _hint("curieosity plan new", "/plan new")))
     if not c.store.notebook_files(nb["id"]):
-        tips = [("put some notes in this notebook", "curieosity folder   (then drop files in)")]
+        tips = [("put some notes in this notebook", _hint("curieosity folder   (then drop files in)", "/folder   (then drop files in), or /add <file>"))]
     if not tips:
-        tips.append(("you're on top of it — test yourself on something", "curieosity quiz"))
+        tips.append(("you're on top of it — test yourself on something", _hint("curieosity quiz", "/quiz")))
     for i, (what, how) in enumerate(tips[:3], 1):
         print(f"  {i}. {what}\n     " + dim(how))
 
@@ -1348,7 +1477,7 @@ def _web(c, query, add=0):
     try:
         results = web.search(c.cfg, query)
     except web.WebError as e:
-        print(red(str(e)))
+        _fail(str(e))
         return
     if not results:
         print("Nothing found.")
@@ -1580,7 +1709,7 @@ def _check_notes(c, about=""):
     try:
         r = notes_check.check(c, about)
     except NoModel as e:
-        print(red(f"No model answered: {e}"))
+        _fail(f"No model answered: {_short_err(e)}")
         return
     if not r["total"]:
         print("There are no notes in this notebook yet.")
@@ -1865,8 +1994,13 @@ def main(argv=None):
     if not getattr(a, "fn", None):
         ap.print_help()
         return 0
+    was, _FAILED[0] = _FAILED[0], False
     try:
-        a.fn(a)
+        rc = a.fn(a)
+        if isinstance(rc, int) and rc:
+            return rc
+        if _FAILED[0]:
+            return 1
     except KeyboardInterrupt:
         print()
         return 130
@@ -1875,6 +2009,7 @@ def main(argv=None):
         if _LAST is not None and a.cmd not in ("trace",):
             from . import tracefile
             tracefile.save(_LAST.llm, a.cmd)
+        _FAILED[0] = was        # a failed /command inside chat is not the chat failing
     return 0
 
 

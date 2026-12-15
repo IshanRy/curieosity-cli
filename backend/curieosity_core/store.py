@@ -90,7 +90,9 @@ _ADDED_COLUMNS = (("sessions", "notebook_id", "INTEGER"), ("quizzes", "notebook_
                   ("misconceptions", "half_life_days", "REAL DEFAULT 1"),
                   # the check-up ladder (see "misconceptions" below); step NULL = not moved over yet
                   ("misconceptions", "step", "INTEGER"), ("misconceptions", "due_at", "REAL"),
-                  ("misconceptions", "retired_at", "REAL"), ("misconceptions", "last_check_at", "REAL"))
+                  ("misconceptions", "retired_at", "REAL"), ("misconceptions", "last_check_at", "REAL"),
+                  # a quiz mistake no model could name yet: the question and answer, to try again
+                  ("misconceptions", "pending", "TEXT"))
 
 DAY = 86400.0
 # Waits after right answer 1, 2, 3, 4. The 5th, at the 60-day check, retires the gap.
@@ -408,6 +410,20 @@ class Store:
                        (description, correction, topic, origin, now, why,
                         json.dumps(embedding) if embedding else None, embed_model or None,
                         self.notebook_id, now)).lastrowid
+
+    def add_pending_misconception(self, description, pending: dict, topic="", origin="quiz"):
+        now = time.time()
+        return self._x("INSERT INTO misconceptions(description, topic, origin, created_at, notebook_id, "
+                       "last_seen_at, step, pending) VALUES (?,?,?,?,?,?,0,?)",
+                       (description, topic, origin, now, self.notebook_id, now,
+                        json.dumps(pending, ensure_ascii=False))).lastrowid
+
+    def pending_misconceptions(self, limit=5):
+        return self._all("SELECT * FROM misconceptions WHERE (pending IS NOT NULL AND pending != '') "
+                         "OR description LIKE 'Picked “%' ORDER BY created_at LIMIT ?", (limit,))
+
+    def delete_misconception(self, mid):
+        self._x("DELETE FROM misconceptions WHERE id = ?", (mid,))
 
     def set_misconception_vector(self, mid, vec, embed_model):
         self._x("UPDATE misconceptions SET embedding = ?, embed_model = ? WHERE id = ?",

@@ -162,6 +162,30 @@ def _files(nb_path: str) -> dict:
     return out
 
 
+# Files every folder collects that aren't notes: never worth a message.
+_CLUTTER = ("thumbs.db", "desktop.ini", "icon\r")
+
+
+def _unsupported(nb_path: str) -> dict:
+    """{relative path: mtime} of the files in the folder Curieosity can't read."""
+    out = {}
+    for dirpath, dirs, files in os.walk(nb_path):
+        if dirpath == nb_path:
+            dirs[:] = [d for d in dirs if d != config.GENERATED and not d.startswith(".")]
+        else:
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if (f.startswith(".") or f.startswith("~$") or f.lower() in _CLUTTER
+                    or f.lower().endswith(ingest.SUPPORTED)):
+                continue
+            full = os.path.join(dirpath, f)
+            try:
+                out[os.path.relpath(full, nb_path)] = os.stat(full).st_mtime
+            except OSError:
+                continue
+    return out
+
+
 def sync(curieosity, nb, on_event=None) -> list:
     """Bring the database in line with the notebook's folder.
     -> [{kind: added|linked|updated|removed|failed|embedded, name, ...}]"""
@@ -181,6 +205,15 @@ def sync(curieosity, nb, on_event=None) -> list:
 
     on_disk = _files(nb["path"])
     linked = {f["rel_path"]: f for f in store.notebook_files(nb["id"])}
+    # Files it can't read are said once each (not on every message), so a dropped-in
+    # .key or .numbers file isn't silently ignored.
+    for rel, mtime in sorted(_unsupported(nb["path"]).items()):
+        key = f"skipped:{nb['id']}:{rel}:{int(mtime)}"
+        if not store.cache_get(key):
+            store.cache_put(key, "1", ttl=0)
+            ext = os.path.splitext(rel)[1].lower() or "files without an extension"
+            emit({"kind": "skipped", "name": rel,
+                  "error": f"can't read {ext} files — save it as PDF, Word, PowerPoint, text or a picture"})
 
     for rel in sorted(set(linked) - set(on_disk)):
         sid = linked[rel]["source_id"]

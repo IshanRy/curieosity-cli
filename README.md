@@ -151,7 +151,7 @@ It's saved in the notebook as `generated/Study plan.md`, with ticks for what's d
 
 **Seeing how an answer was made.** `/trace` (or `curieosity trace`) opens a full-screen viewer, so nothing is dumped into your chat: one line per step of the last turn (route, find, write, check, revise, remember) with its model, tokens, time and a one-line summary, and ⚑ on anything that looks off. Enter opens a step: what it decided, the passages it found, the exact prompt it was sent (system prompt, the chat history, your message) and its raw output, each readable in a scrollable pager. `[` and `]` step through older and newer turns. `q` closes it from anywhere; Esc goes back one level (and closes it from the first screen). `/history` lists your past conversations: Enter reads one, `c` carries on with it. (`curieosity trace --call N` and `--full` still print the plain text report.)
 
-**Re-teaching.** `curieosity fix [id]` takes a gap (your strongest, if you don't say) and teaches it in one style: the full mechanism, an analogy, or the simplest version. Then it checks you with a question built only from that explanation. Get it wrong and it switches style, never repeating one that failed. After three it stops and asks where it's losing you. Set `"explain_style": "analogy" | "technical" | "simple"` in `~/.curieosity/config.json` to choose where it starts.
+**Re-teaching.** `curieosity fix [id]` takes a gap (your strongest, if you don't say) and teaches it in one style: the full mechanism, an analogy, or the simplest version. The explanation goes through the same reviewer as a chat answer first, and is rewritten if it gets anything wrong. Then it checks you with a question on what it just explained, which a second model must answer the same way from your notes before it counts: an answer key that only agrees with a mistaken explanation can't close a gap. Get it wrong and it switches style, never repeating one that failed. After three it stops and asks where it's losing you. Set `"explain_style": "analogy" | "technical" | "simple"` in `~/.curieosity/config.json` to choose where it starts.
 
 **Review and next.** `curieosity review` groups today's mistakes into the few things behind them, with a fix for each, saved as `generated/Review <date>.md` (`--days 7` for the week). `curieosity next` says what to do now: today's plan block, your strongest gap, or the diagnostic.
 
@@ -220,7 +220,7 @@ Pages you add from the web are saved into the open notebook as Markdown files, l
 
 ## Seeing what's happening
 
-Every message shows its steps live, one line each, as they happen:
+While a message is answered you see one line saying what's happening ("⠹ reading your notes… 3s"), and a plain note if it has to wait for a free tier's per-minute limit. Turn on **`/steps`** (it stays on until you turn it off; `CURIEOSITY_STEPS=1` does the same for one run) to see every step instead, one line each, as they happen:
 
 ```
   ✓ route     groq · openai/gpt-oss-20b    2,061 → 38 tok   0.8s   7,100/8,000 tok/min left
@@ -234,7 +234,9 @@ Every message shows its steps live, one line each, as they happen:
 
 Rate limits: a wait of up to a minute is sat out with a countdown and the call retried. A daily limit, or a prompt bigger than the model's whole per-minute allowance, fails at once with that reason, because waiting can't fix it.
 
-`--quiet` hides the steps; in `chat`, `/steps` toggles them. `--debug` adds the full trace afterwards.
+`--quiet` hides even the status line. `--debug` adds the full trace afterwards. With `/steps` on you also get ⚑ notes when something in a turn looked off (`/trace` explains them).
+
+**Free tiers.** Groq's free tier allows each model 100 requests a day and 8,000 tokens a minute; a question takes 3–4 requests and about 8,000 tokens. When one model runs out, Curieosity moves to the provider's other models (Groq has three) before giving up, and a backup provider (`/setup` → Add a backup provider; a free Gemini key works) takes over after that.
 
 Curieosity's own data is in `~/.curieosity/` (or `$CURIEOSITY_HOME`). The code is in `backend/curieosity_core/`; see its `__init__.py` for the map.
 

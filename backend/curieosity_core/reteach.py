@@ -5,8 +5,15 @@ Built on backend/remediation.py (imported unchanged), which owns the rules:
     1. EXPLAIN  one explanation in ONE style — an analogy, the full mechanism, or the
                 simplest version — written by the large model with the web app's
                 EXPLAIN_SYSTEM, grounded in passages from your notebook
+    1b. REVIEW  the explanation goes through the same reviewer as a chat answer; if it
+                finds anything WRONG, the explanation is rewritten with the problems named
+                (up to twice). A re-teaching that adds a misconception is worse than none.
     2. CHECK    straight away, one multiple-choice question that can only be answered
-                with what was just explained (QUESTION_SYSTEM_SUFFIX)
+                with what was just explained (QUESTION_SYSTEM_SUFFIX), and that must be
+                right by the notes too
+    2b. VERIFY  a second model answers the question from the notes alone; if it doesn't
+                pick the same answer, the question is rewritten once, then dropped. An
+                answer key that agrees with a wrong explanation can't credit a gap.
     3. right -> the gap gets credit (two in a row closes it, as everywhere else)
        wrong -> SWITCH STYLE and go back to 1. A style that failed is never re-run.
     After all three styles: stop, and say so honestly (remediation.exhausted_message).
@@ -54,6 +61,23 @@ def explain(curieosity, state) -> str:
     material = retrieve.as_material(state["passages"]) if state["passages"] else ""
     if material:
         parts.append(f'Study material:\n"""\n{material[:7000]}\n"""')
+    state["material"] = material
+    text = _write(curieosity, tag, parts)
+    for _ in range(2):                                   # 1b. reviewed, like a chat answer
+        problems = _problems(curieosity, state, text)
+        if not problems:
+            break
+        state.setdefault("review_fixes", []).append(problems)
+        text = _write(curieosity, tag, parts + [
+            "A CHECKER FOUND THESE PROBLEMS IN YOUR LAST DRAFT. Your new explanation must not "
+            "contain them; where it says something is wrong, say what is right instead:\n" + problems])
+    else:
+        state["unchecked"] = bool(_problems(curieosity, state, text))
+    state["said"].append(text)
+    return text
+
+
+def _write(curieosity, tag, parts) -> str:
     for attempt in range(2):
         v = curieosity.llm.json("explain", "large", [
             {"role": "system", "content": rem.explain_system(tag)},
@@ -61,26 +85,46 @@ def explain(curieosity, state) -> str:
             max_tokens=1400, temperature=0.7 if attempt == 0 else 0.4)
         text = str((v or {}).get("explanation") or "").strip()
         if text:
-            state["said"].append(text)
             return text
     # The JSON envelope failed twice; the teaching needn't. Ask for plain prose.
-    text = curieosity.llm.text("explain", "large", [
+    return curieosity.llm.text("explain", "large", [
         {"role": "system", "content": rem.explain_system(tag)
          + "\n\nReply with the explanation as PLAIN PROSE. No JSON."},
         {"role": "user", "content": "\n".join(parts)}], max_tokens=1400, temperature=0.5).strip()
-    state["said"].append(text)
-    return text
+
+
+def _problems(curieosity, state, text) -> str:
+    """What the reviewer says is wrong with an explanation ("" = nothing, or no verdict)."""
+    g = state["gap"]
+    ask = (f"Re-teach the idea behind this mistake: {g['description']}"
+           + (f"\nThe correct idea: {g['correction']}" if g.get("correction") else ""))
+    try:
+        rv = curieosity._review(ask, text, state.get("material") or "(no notes on this topic: judge it by "
+                                "established subject knowledge)", bool(curieosity.cfg.get("notes_only")), {})
+    except Exception:  # noqa: BLE001 — no reviewer: say nothing, the key check still guards credit
+        return ""
+    if not rv or rv.get("supported") is not False:
+        return ""
+    return "\n".join(rv.get("fixes") or [])
 
 
 def check_question(curieosity, state, explanation: str):
     """One question that can only be answered from `explanation`. None if none came back usable."""
-    raw = curieosity.llm.json("quiz", "large", [
-        {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT") + rem.QUESTION_SYSTEM_SUFFIX},
-        {"role": "user", "content": "Write 1 multiple-choice question at medium difficulty that checks "
-                                    f'they can USE what was just explained.\n\nEXPLANATION:\n"""\n'
-                                    f'{explanation[:4000]}\n"""'}],
-        max_tokens=900, temperature=0.5)
-    items = _build_quiz_items(_parse_quiz_questions(raw) if raw else [], "medium", 1)
+    material = state.get("material") or ""
+    for attempt in range(2):
+        raw = curieosity.llm.json("quiz", "large", [
+            {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT") + rem.QUESTION_SYSTEM_SUFFIX},
+            {"role": "user", "content": "Write 1 multiple-choice question at medium difficulty that checks "
+                                        "they can USE what was just explained. Its right answer must also be "
+                                        "right by the study material and established subject knowledge, not "
+                                        "only by the explanation."
+                                        f'\n\nEXPLANATION:\n"""\n{explanation[:4000]}\n"""'
+                                        + (f'\n\nSTUDY MATERIAL:\n"""\n{material[:5000]}\n"""' if material else "")}],
+            max_tokens=900, temperature=0.5 if attempt == 0 else 0.3)
+        items = _build_quiz_items(_parse_quiz_questions(raw) if raw else [], "medium", 1)
+        if items and _key_holds(curieosity, items[0], material):
+            break
+        items = []
     if not items:
         return None
     it = items[0]
@@ -89,6 +133,23 @@ def check_question(curieosity, state, explanation: str):
     random.shuffle(opts)
     it["options"], it["correct_index"] = opts, opts.index(it["answer"])
     return it
+
+
+def _key_holds(curieosity, item, material) -> bool:
+    """Does a second model, reading only the notes (not the explanation), pick the same right
+    answer? False when it picks another, or can't say: then the question can't credit a gap."""
+    letters = "ABCD"[:len(item["options"])]
+    listing = "\n".join(f"{L}. {o}" for L, o in zip(letters, item["options"]))
+    try:
+        v = curieosity.llm.json("key_check", "small", [
+            {"role": "system", "content": prompts.get("_CLI_KEY_CHECK")},
+            {"role": "user", "content": f"QUESTION:\n{item['question']}\n\nOPTIONS:\n{listing}"
+                                        + (f'\n\nSTUDY MATERIAL:\n"""\n{material[:6000]}\n"""' if material else "")}],
+            max_tokens=200, temperature=0.0)
+    except Exception:  # noqa: BLE001 — nothing to check it with: don't trust it
+        return False
+    pick = str((v or {}).get("answer") or "").strip().upper()[:1]
+    return bool(pick) and pick in letters and item["options"][letters.index(pick)] == item["answer"]
 
 
 def answered(curieosity, state, item, chosen_index: int, quiz_id: int) -> dict:

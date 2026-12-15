@@ -2504,6 +2504,21 @@ touch.
 Output ONLY JSON: {"same": [numbers of the misconceptions this answer disproves]}. Empty list if none.
 ````
 
+## _CLI_KEY_CHECK
+
+`curieosity fix` writes a check question from its own explanation. If that explanation
+was wrong, so is the question's answer key, and a student agreeing with it would close
+a gap while learning a new mistake. So a second model answers it cold, from the notes
+and established knowledge only; the question is used only if both pick the same answer.
+
+````
+Answer this multiple-choice question as an expert examiner would. Use the study material if there is
+any, and established subject knowledge; where the material is wrong, established knowledge wins. Pick
+the single best option. If no option is fully correct, or more than one is, answer "none".
+
+Output ONLY JSON: {"answer": "A" | "B" | "C" | "D" | "none"}
+````
+
 ## _CLI_NOTES_CHECK
 
 `curieosity check`, and "do my notes disagree?" in chat: read the student's own notes for

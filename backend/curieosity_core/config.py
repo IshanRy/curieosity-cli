@@ -109,7 +109,10 @@ PRESETS = {
     "groq": {
         "kind": "openai", "base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY",
         "small": "openai/gpt-oss-20b", "large": "openai/gpt-oss-120b", "embed": "",
-        "vision": "qwen/qwen3.6-27b",       # Groq's vision model (check: console.groq.com/docs/vision)
+        "vision": "qwen/qwen3.8-27b",       # Groq's vision model (check: console.groq.com/docs/vision)
+        # A third model for when the other two hit their limits: every Groq model has its own
+        # (on the free tier, 100 requests a day and 8,000 tokens a minute each).
+        "spare": ["qwen/qwen3.8-27b"],
     },
     "gemini": {
         "kind": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -126,6 +129,9 @@ PRESETS = {
         "small": "openai/gpt-oss-20b", "large": "openai/gpt-oss-120b", "embed": "",
     },
 }
+# Models a provider has retired -> what replaced them; saved setups are updated as they load.
+RETIRED = {"qwen/qwen3.6-27b": "qwen/qwen3.8-27b"}
+
 LOCAL_PRESETS = ("ollama", "mlx", "llamacpp", "lmstudio")
 
 DEFAULTS = {

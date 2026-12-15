@@ -34,7 +34,10 @@ except Exception:  # noqa: BLE001
     _tok = None
 
 # Models that narrate their thinking. Their working must never reach a student.
-_REASONING_HINTS = ("qwen", "gpt-oss", "deepseek-r1", "magistral", "gemma", "o1", "o3")
+# Gemini 2.5 and later think by default too, and on the OpenAI-compatible endpoint their
+# thinking comes out of max_tokens: a 700-token budget could all go on thinking.
+_REASONING_HINTS = ("qwen", "gpt-oss", "deepseek-r1", "magistral", "gemma", "gemini", "o1", "o3",
+                    "gpt-5")
 
 # Thinking models spend part of max_tokens thinking, even when the thinking is
 # hidden. Every max_tokens in the code is the room for the ANSWER; a thinking
@@ -141,6 +144,9 @@ class LLM:
         # A provider set up before vision existed gets its preset's vision model.
         self.chain = [dict(p, vision=config.PRESETS.get(p.get("name"), {}).get("vision", ""))
                       if "vision" not in p else p for p in self.chain]
+        # Models a provider has since retired, swapped for their replacement in saved setups.
+        self.chain = [dict(p, **{k: config.RETIRED.get(p.get(k), p.get(k))
+                                 for k in ("small", "large", "vision") if p.get(k)}) for p in self.chain]
         # Swap tests: CURIEOSITY_SMALL / CURIEOSITY_LARGE put another model in that tier for this
         # run only (config.json is untouched), e.g. CURIEOSITY_SMALL=openai/gpt-oss-120b.
         for tier in ("small", "large"):
@@ -151,7 +157,8 @@ class LLM:
         self.timeout = timeout
         self.trace: list = []           # one dict per call, for --debug
         self._no_extras: set = set()    # (provider, model) that rejected optional params
-        self._down: dict = {}           # provider name -> time it may be retried
+        self._down: dict = {}           # (provider, model or "*") -> time it may be retried
+        self._why: dict = {}            # the same key -> why it's paused, in words
         self._cap: dict = {}            # (provider, model) -> most tokens one request may be
         self._scale: dict = {}          # (provider, model) -> its token count / ours, seen in a 413
         self.on_event = None            # callback for live events (the CLI's step view)
@@ -179,18 +186,17 @@ class LLM:
         if not self.chain:
             raise NoModel("No model is set up. Run `curieosity setup` first.")
         errors = []
-        for p in self.chain:
+        targets = [(p, m) for p in self.chain for m in self._models(p, tier)]
+        for ti, (p, model) in enumerate(targets):
             name = p.get("name", "?")
-            if self._down.get(name, 0) > time.time():
-                left = int(self._down[name] - time.time())
-                errors.append(f"{name}: paused {left}s after an earlier failure")
-                self.emit(kind="skip", agent=agent, provider=name,
-                          reason=f"paused for {left}s more after an earlier failure")
+            paused = self._paused(name, model)
+            if paused:
+                errors.append(f"{name} · {model}: {paused}")
+                self.emit(kind="skip", agent=agent, provider=name, model=model, reason=paused)
                 continue
-            # Only a model that can see reads pictures: no falling back to a text model.
-            model = p.get("vision") if tier == "vision" else (p.get(tier) or p.get("large") or p.get("small"))
-            if not model:
-                continue
+            # Is there another model to go to if this one is rate-limited? Then a long wait
+            # isn't worth it: switch instead.
+            more = any(not self._paused(q.get("name", "?"), m) for q, m in targets[ti + 1:])
             t0 = time.time()
             room = max_tokens + (THINK_HEADROOM if thinks(model) else 0)
             rec = {"agent": agent, "provider": name, "model": model, "tier": tier,
@@ -226,7 +232,7 @@ class LLM:
                     # A short rate-limit wait is cheaper than failing the turn: wait it
                     # out, visibly, and try the same call again. A prompt bigger than the
                     # model's whole per-minute allowance can never fit, so never wait for that.
-                    if (e.wait and e.wait <= MAX_RATE_WAIT and not e.never_fits
+                    if (e.wait and e.wait <= (SHORT_WAIT if more else MAX_RATE_WAIT) and not e.never_fits
                             and attempt - trims < MAX_RATE_RETRIES):
                         self._wait(agent, name, e)
                         continue
@@ -236,15 +242,24 @@ class LLM:
                     self.trace.append(rec)
                     self.emit(kind="error", agent=agent, provider=name, model=model,
                               ms=rec["ms"], error=str(e), detail=e.detail)
-                    errors.append(f"{name}: {e}" + (f" ({e.detail})" if e.detail else ""))
+                    errors.append(f"{name} · {model}: {e}" + (f" ({e.detail})" if e.detail else ""))
                     if e.cool:
-                        self._down[name] = time.time() + e.cool
+                        key = (name, "*" if e.whole_provider else model)
+                        self._down[key] = time.time() + e.cool
+                        self._why[key] = e.pause_why or str(e)
+                    if more:
+                        self.emit(kind="retry", agent=agent, provider=name,
+                                  reason=f"{model} unavailable — trying another model")
                     break
             if out is None and usage is None:
                 continue
             # Ran out of room: a half answer is worse than a slower whole one. Try
             # once more with twice the room; never show the cut-off one if it works.
-            if (usage or {}).get("_finish") == "length":
+            # Also when it came back empty after thinking through most of its room: some
+            # providers report that as an ordinary stop.
+            thought = int((((usage or {}).get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
+            starved = not str(out or "").strip() and thought >= 0.6 * room
+            if (usage or {}).get("_finish") == "length" or starved:
                 self.emit(kind="retry", agent=agent, provider=name,
                           reason=f"ran out of room at {room} tokens — trying again with {room * 2}")
                 try:
@@ -309,6 +324,31 @@ class LLM:
                   reason=f"too big for {model}'s {limit:,} tokens/min — trimmed older chat "
                          f"and notes by ~{cut:,} tokens")
         return smaller
+
+    def _models(self, p, tier) -> list:
+        """The models of one provider to try for `tier`, in order: the tier's own, then the
+        provider's other text models (each has its own rate limits, so when one is used up
+        the next can still answer). Pictures only ever go to a model that can see."""
+        if tier == "vision":
+            return [p["vision"]] if p.get("vision") else []
+        first = p.get(tier) or p.get("large") or p.get("small")
+        spare = p.get("spare")
+        if spare is None:
+            spare = config.PRESETS.get(p.get("name"), {}).get("spare", [])
+        out = []
+        for m in [first, p.get("large"), p.get("small"), *spare]:
+            if m and m not in out:
+                out.append(m)
+        return out
+
+    def _paused(self, name, model) -> str:
+        """Why this provider/model is paused right now, in words, or ""."""
+        now = time.time()
+        for key in ((name, "*"), (name, model)):
+            until = self._down.get(key, 0)
+            if until > now:
+                return f"{self._why.get(key) or 'paused after an earlier failure'} ({_in(until - now)})"
+        return ""
 
     # ── pictures ────────────────────────────────────────────────────────────
     def can_see(self) -> bool:
@@ -384,15 +424,18 @@ class LLM:
                 if code == 413:
                     raise _too_large(e.response)
                 if code in (401, 403):
-                    raise _Skip(_refused(code, e.response), cool=3600)
+                    raise _Skip(_refused(code, e.response), cool=3600, whole_provider=True,
+                                pause_why="the key was refused")
                 if code == 404:
                     if p.get("kind") == "ollama":
                         raise _Skip(f"model {model!r} isn't downloaded — run: ollama pull {model}"
                                     "   (`ollama list` shows what you have)")
                     raise _Skip(f"model {model!r} not found ({code})")
-                raise _Skip(f"HTTP {code}: {e.response.text[:160]}", cool=10 if code >= 500 else 0)
+                raise _Skip(f"HTTP {code}" + (f": {_provider_says(e.response)}" if _provider_says(e.response) else ""),
+                            cool=10 if code >= 500 else 0, pause_why="the server had an error")
             except (httpx.ConnectError, httpx.ConnectTimeout):
-                raise _Skip("not reachable — is it running?", cool=60)
+                raise _Skip("not reachable — is it running?", cool=60, whole_provider=True,
+                            pause_why="not reachable")
             except httpx.TimeoutException:
                 raise _Skip("timed out", cool=0)
             except httpx.TransportError as e:            # the connection dropped mid-answer
@@ -412,7 +455,7 @@ class LLM:
                 body["response_format"] = {"type": "json_object"}
             if stream is not None:
                 body["stream_options"] = {"include_usage": True}
-            if "gpt-oss" in model:
+            if "gpt-oss" in model or "gemini" in model:
                 # Hiding the thinking does not stop it, or its cost: turn it down.
                 body["reasoning_effort"] = "low"
             if "groq.com" in p.get("base_url", "") and thinks(model):
@@ -582,7 +625,7 @@ class LLM:
                 return None
         for p in self.chain:
             m = p.get("embed")
-            if not m or self._down.get(p.get("name"), 0) > time.time():
+            if not m or self._paused(p.get("name"), "*"):
                 continue
             try:
                 if p.get("kind") == "ollama":
@@ -627,12 +670,16 @@ class LLM:
             r = httpx.get(p["base_url"].rstrip("/") + "/models", headers=headers, timeout=8)
             if r.status_code in (401, 403):
                 return _refused(r.status_code, r)
-            r.raise_for_status()
+            if r.status_code >= 400:
+                said = _provider_says(r)
+                return f"the server said no (HTTP {r.status_code}" + (f": {said[:160]}" if said else "") + ")"
             return "ok"
         except (httpx.ConnectError, httpx.ConnectTimeout):
             return "not reachable — is it running?"
+        except httpx.TimeoutException:
+            return "no answer in time — is the address right?"
         except Exception as e:  # noqa: BLE001
-            return f"error: {str(e)[:120]}"
+            return f"couldn't check it ({type(e).__name__}: {' '.join(str(e).split())[:100]})"
 
 
 def _provider_says(resp) -> str:
@@ -661,9 +708,22 @@ def _refused(code: int, resp) -> str:
     return f"{why} ({code}" + (f": {said}" if said else "") + ")"
 
 
+def _in(secs: float) -> str:
+    """'back in about 14 min' style, for a pause."""
+    secs = max(1, int(secs))
+    if secs < 90:
+        return f"back in {secs}s"
+    if secs < 5400:
+        return f"back in about {round(secs / 60)} min"
+    return f"back in about {round(secs / 3600)} h"
+
+
 class _Skip(Exception):
-    def __init__(self, msg, cool=0, wait=0.0, detail="", never_fits=False, limit=0, asked=0):
+    def __init__(self, msg, cool=0, wait=0.0, detail="", never_fits=False, limit=0, asked=0,
+                 whole_provider=False, pause_why=""):
         super().__init__(msg)
+        self.whole_provider = whole_provider  # the key or the server is the problem, not one model
+        self.pause_why = pause_why    # how a later skip should say why it's paused
         self.limit = limit            # the allowance it is too big for, in tokens (0 = unknown)
         self.asked = asked            # how big the provider says the request was
         self.cool = cool              # seconds to leave this provider alone afterwards
@@ -675,6 +735,7 @@ class _Skip(Exception):
 # Rate limits: wait out anything up to MAX_RATE_WAIT seconds (with a visible
 # countdown), at most MAX_RATE_RETRIES times per call; longer waits fail the call.
 MAX_RATE_WAIT = 60
+SHORT_WAIT = 10         # a per-minute wait this short is waited out even when another model could answer
 MAX_RATE_RETRIES = 2
 # A request too big for a model's whole allowance is trimmed and resent at most this often.
 MAX_TRIMS = 2
@@ -740,11 +801,17 @@ def _rate_limited(resp) -> "_Skip":
             return _Skip(f"too big for this model: it asks for {asked:,} {unit} but the limit is "
                          f"{limit:,} per {per}", cool=0, never_fits=True, limit=limit, asked=asked,
                          detail="use a model with a bigger limit, or a paid tier")
+        if per == "day":
+            return _Skip(f"daily limit used up ({limit:,} {unit} a day for this model)",
+                         cool=int(wait) + 1 if wait else 3600, wait=wait,
+                         detail=(f"the provider frees the next one in {_in(wait)[8:]}; the whole allowance "
+                                 "comes back over 24 hours" if wait else "it comes back over 24 hours"),
+                         pause_why="daily limit used up")
         return _Skip(f"rate limited: {unit} per {per} ({used:,} of {limit:,} used, this needs {asked:,})",
-                     cool=int(wait) + 1 if wait else 30, wait=wait,
-                     detail=("daily allowance — try again tomorrow, or another model" if per == "day" else ""))
+                     cool=int(wait) + 1 if wait else 30, wait=wait, pause_why="per-minute limit reached")
     return _Skip("rate limited" + (f" (wait {wait:.0f}s)" if wait else ""),
-                 cool=int(wait) + 1 if wait else 30, wait=wait, detail=msg[:160])
+                 cool=int(wait) + 1 if wait else 30, wait=wait, detail=_provider_says(resp)[:160],
+                 pause_why="rate limited")
 
 
 _TOO_LARGE = re.compile(r"Limit (\d+)\D+?(?:Used \d+\D+?)?Requested (\d+)", re.I)

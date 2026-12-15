@@ -35,6 +35,7 @@ from curieosity_core.store import Store  # noqa: E402
 from curieosity_core.tutor import Curieosity, _might_assert  # noqa: E402
 
 FAILS = []
+KEY_DISAGREE = {"on": False}
 
 
 def check(name, cond):
@@ -94,6 +95,15 @@ def _reply(messages):
         if user.strip().lower() in ("thanks", "thank you"):
             return json.dumps({"can_answer": True, "answer": "Any time!", "skill": "documents"})
         return json.dumps({"can_answer": False, "skill": "documents", "target": "", "language": "English"})
+    if "Answer this multiple-choice question as an expert examiner" in system:
+        CALLS.append("key_check")
+        if KEY_DISAGREE["on"]:
+            return json.dumps({"answer": "none"})
+        for ln in user.splitlines():
+            m = re.match(r"^([A-D])\. (.*)$", ln)
+            if m and "high water potential to low" in m.group(2).lower():
+                return json.dumps({"answer": m.group(1)})
+        return json.dumps({"answer": "none"})
     if "You check a tutor's reply" in system:
         CALLS.append("review")
         REVIEW_SYSTEMS.append(system)
@@ -126,7 +136,8 @@ def _reply(messages):
         CALLS.append("flashcards")
         n = int(re.search(r"Write (\d+) flashcards", user).group(1))
         return json.dumps({"cards": [{"front": f"Card {i}: which way does water move in osmosis?",
-                                      "back": "From high to low water potential."} for i in range(n)]})
+                                      "back": "From high to low water potential."}
+                                     for i in range(min(n, 6))]})      # like a real model: fewer than asked
     if "re-teaching ONE idea" in system:
         CALLS.append("explain")
         return json.dumps({"explanation": "Water moves from high water potential to low, like a ball rolling downhill."})
@@ -201,6 +212,8 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(200, {"models": [{"name": "small:latest"}, {"name": "large"},
                                                {"name": "emb"}]})
         if self.path.endswith("/models"):
+            if self.headers.get("Authorization") == "Bearer bad-key":
+                return self._send(401, {"error": {"message": "Invalid API Key"}})
             return self._send(200, {"data": []})
         self._send(404, {})
 
@@ -237,6 +250,15 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(200, {"embeddings": [_vec(t) for t in body["input"]]})
         if self.path.endswith("/chat/completions"):
             BODIES.append(body)
+            if body.get("model") == "starve" and body.get("max_tokens", 0) < 1000:   # thinks it all away
+                mt = body.get("max_tokens", 0)
+                return self._send(200, {"choices": [{"message": {"content": ""}, "finish_reason": "stop"}],
+                                        "usage": {"prompt_tokens": 50, "completion_tokens": mt,
+                                                  "completion_tokens_details": {"reasoning_tokens": mt}}})
+            if body.get("model") == "capped":         # a model whose daily allowance is used up
+                return self._send(429, {"error": {"message": (
+                    "Rate limit reached for model `capped` in organization `o` service tier `on_demand` on "
+                    "requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s.")}})
             if body.get("model") == "tiny":              # Groq's free tier, shrunk: 3,000 tokens a request
                 asked = sum(len(str(m.get("content") or "")) for m in body["messages"]) // 4 \
                     + body.get("max_tokens", 0)
@@ -524,8 +546,8 @@ e = prov._rate_limited(_Resp("Rate limit reached ... on tokens per minute (TPM):
 check("a request bigger than the whole limit is flagged as never fitting", e.never_fits and "9,174" in str(e))
 e = prov._rate_limited(_Resp("Rate limit reached ... on requests per day (RPD): Limit 1000, Used 1000, "
                              "Requested 1. Please try again in 2h1m3s.", {"retry-after": "7263"}))
-check("a daily limit says so, and is not waited out in the turn", "per day" in str(e)
-      and e.wait > prov.MAX_RATE_WAIT)
+check("a daily limit says so, and is not waited out in the turn", "daily limit used up" in str(e)
+      and "1,000 requests a day" in str(e) and e.wait > prov.MAX_RATE_WAIT and "2 h" in e.detail)
 check("durations parse", prov._duration("1m2.5s") == 62.5 and prov._duration("450ms") == 0.45
       and prov._duration("7") == 7)
 check("rate-limit headers are read", prov._limits_from({"x-ratelimit-limit-tokens": "8000",
@@ -556,6 +578,15 @@ n1 = len(BODIES)
 tiny.text("tutor", "large", big, max_tokens=600)
 check("once the limit is known, the next request is trimmed before it is sent (no second 413)",
       len(BODIES) - n1 == 1)
+two = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",
+                                         small="capped", large="m2")]})
+out1 = two.text("router", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
+out2 = two.text("router", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
+check("a model at its daily limit hands over to the provider's other model", bool(out1) and bool(out2)
+      and two.trace[0]["model"] == "capped" and two.trace[1]["model"] == "m2")
+check("only that model is paused, not the whole provider, and it says why",
+      "daily limit used up" in two._paused("lmstudio", "capped") and not two._paused("lmstudio", "m2")
+      and "min" in two._paused("lmstudio", "capped"))
 seen = []
 from curieosity_core.steps import StepView  # noqa: E402
 import io  # noqa: E402
@@ -668,7 +699,9 @@ def feed(*args, stdin=""):
 out = run("plan").stdout
 check("curieosity plan builds a plan from the notebook's topics",
       "Study plan" in out and "Osmosis and water potential" in out and "Enzymes and catalysis" in out)
-check("the plan is weighted by the quizzes already taken in this notebook", "% known" in out)
+check("the plan is weighted by the quizzes already taken in this notebook",
+      re.search(r"\d+ of \d+ right|\d+% right", out) is not None)
+check("no topic is shown with a made-up score", "(0 answered)" not in out and "60%" not in out)
 check("the plan gets its notes and an opening line", "potato-cylinder" in out and "starting with osmosis" in out)
 check("the plan is saved into generated/", os.path.exists(os.path.join(bio, "generated", "Study plan.md")))
 calls_before = CALLS.count("syllabus")
@@ -713,7 +746,8 @@ check("curieosity review groups today's mistakes and saves the fixes", "Directio
 out = run("next").stdout
 check("curieosity next suggests something to do", "1." in out and "curieosity " in out)
 out = feed("chat", stdin="/plan today\n/next\n/exit\n").stdout
-check("plan and next work as slash commands in chat", "curieosity " in out and "1." in out)
+check("plan and next work as slash commands in chat, and say /commands, not shell ones",
+      "1." in out and "/" in out and "curieosity chat" not in out and "curieosity quiz" not in out)
 from curieosity_core.prompt import matches as _slash_matches  # noqa: E402
 from curieosity_core.cli import SLASH  # noqa: E402
 
@@ -1052,10 +1086,6 @@ from curieosity_core import review  # noqa: E402
 if critic is not None:
     check("critic uses the shared parse_review", critic.parse_review is review.parse_review)
 
-print()
-if FAILS:
-    print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))
-    sys.exit(1)
 # ── the trace viewer's steps ───────────────────────────────────────────────
 from curieosity_core import traceview, tracefile as _tf  # noqa: E402
 _r1 = c.ask("what is osmosis?")
@@ -1072,4 +1102,100 @@ check("the write step shows the chat history it was sent, apart from the system 
       and any(t == "System prompt" for t, _, _b in _w["sections"]))
 check("the turn's own history is saved in the trace", len(_td.get("history") or []) == 2)
 check("without a terminal the viewer steps aside for the text report", traceview.trace("1") is False)
+# ── thinking that eats the whole budget; mistakes no model could name ──────
+sv_llm = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",
+                                            small="starve", large="starve")]})
+out = sv_llm.text("day_review", "small", [{"role": "user", "content": "hi"}], max_tokens=700)
+check("a reply that spent its whole room thinking is retried with more room", bool(out)
+      and sv_llm.trace[-1].get("first_try") and sv_llm.trace[-1]["max_tokens"] == 1400)
+from curieosity_core import gaps as _gm  # noqa: E402
+_dead = LLM({"providers": [config.provider("ollama", base_url=f"http://127.0.0.1:{DEAD}")]})
+_live = c.llm
+c.llm = _dead
+_it = {"id": 1, "question": "Which way does water move in osmosis?", "options": ["A", "B", "C", "D"],
+       "answer": "B", "correct_index": 1, "topic": "osmosis", "explanation": "Down the water potential gradient."}
+_qid = c.store.add_quiz("osmosis", [_it])
+_m = quiz.mark(c, _qid, _it, 0)
+_g = c.store.misconception(_m["gap"]["id"])
+check("with no model to name it, a mistake is kept as pending, not filed as a label",
+      _m["gap"].get("pending") and _g["pending"] and "Not named yet" in _g["description"])
+c.llm = _live
+check("once a model answers, the pending mistake is named as a real belief",
+      _gm.rediagnose(c) >= 1 and c.store.misconception(_g["id"]) is None
+      and any("Thinks water moves" in r["description"] for r in c.store.open_misconceptions(200)))
+_old = c.store.add_misconception("Picked “A” for: Which way does water move in osmosis?", topic="osmosis")
+check("an old 'Picked X for' label is found in its quiz and named too",
+      _gm.rediagnose(c) >= 1 and c.store.misconception(_old) is None)
+# ── fix: an answer key a second model won't back can't credit a gap ─────────
+from curieosity_core import reteach as _rt  # noqa: E402
+_gid = c.store.add_misconception("Thinks any temperature above the optimum denatures an enzyme", topic="enzymes")
+_st = _rt.start(c, c.store.misconception(_gid))
+_n0 = len(c.llm.trace)
+_txt = _rt.explain(c, _st)
+_reviewed = any(t.get("agent") == "review" for t in c.llm.trace[_n0:])
+KEY_DISAGREE["on"] = True
+CALLS.clear()
+_q = _rt.check_question(c, _st, _txt)
+KEY_DISAGREE["on"] = False
+check("fix: when a second model won't back the answer key, there's no question to credit the gap with",
+      _q is None and CALLS.count("key_check") == 2)
+_q = _rt.check_question(c, _st, _txt)
+check("fix: when it agrees, the check question is used", _q is not None)
+check("fix: the explanation goes through the reviewer", _reviewed)
+# ── plans: day one, live results, honest numbers, dropped topics ────────────
+import study_plan as _sp  # noqa: E402
+_empty = [(n, d, m) for n in range(1, 13) for d in (3, 7, 14, 21) for m in (30, 60, 90)
+          if not _sp.build([{"topic": f"T{i}", "mastery": None} for i in range(n)], scope="normal",
+                           source="even", days=d, daily_minutes=m, subject="B")["schedule"][0]["blocks"]]
+check("a new plan always has something on day one", _empty == [])
+from curieosity_core import planner as _pl  # noqa: E402
+check("a question label matches its topic by word stems",
+      _pl._match_loose("Enzyme denaturation", ["Enzymes and catalysis", "Osmosis and water potential"])
+      == "Enzymes and catalysis"
+      and _pl._match_loose("Cell biology", ["Cell membranes", "Cell division"]) == "")
+check("planning is cautious with few answers: 1 of 1 isn't 100%",
+      _pl.estimate({"answered": 1, "right": 1}) < 70 and _pl.estimate({"answered": 3, "right": 0}) < 25)
+out = run("plan", "drop", "Enzymes and catalysis").stdout
+out = feed("diagnostic", stdin="B\nB\nB\nB\n").stdout
+check("the diagnostic doesn't ask about a topic you dropped", "[Enzymes and catalysis]" not in out
+      and "[Osmosis" in out)
+_before = run("plan").stdout
+feed("quiz", "osmosis", "-n", "1", stdin="A\n")
+_after = run("plan").stdout
+check("a quiz taken after the plan was made shows in it", _before != _after
+      and "changed since this plan was made" in _after)
+out = feed("flashcards", "osmosis", "-n", "20", "--no-review").stdout
+check("asking for more flashcards than come back says how many and why", "Only " in out and "of the 20" in out)
+# ── errors a student can read, exit codes, files it can't read ─────────────
+_h2 = tempfile.mkdtemp(prefix="curieosity-test-dead-")
+os.makedirs(os.path.join(_h2, "nb", "Bio"))
+with open(os.path.join(_h2, "nb", "Bio", "cells.md"), "w") as _f:
+    _f.write("Cells are the basic unit of life. The membrane controls what enters the cell.")
+with open(os.path.join(_h2, "nb", "Bio", "slides.key"), "w") as _f:
+    _f.write("not something it can read")
+with open(os.path.join(_h2, "config.json"), "w") as _f:
+    json.dump({"mode": "local", "providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{DEAD}/v1",
+                                                               small="m", large="m")]}, _f)
+_env2 = dict(env, CURIEOSITY_HOME=_h2, CURIEOSITY_NOTEBOOKS=os.path.join(_h2, "nb"))
+_env2.pop("GROQ_API_KEY", None)          # an earlier test sets one, and the environment's key wins
+_p = subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), "ask", "what is a cell?"],
+                    capture_output=True, text=True, env=_env2, timeout=90)
+check("a failed ask exits with status 1", _p.returncode == 1)
+check("and says why once, with no raw JSON", _p.stdout.count("Couldn't get an answer") == 1
+      and "{" not in _p.stdout and "not reachable" in _p.stdout)
+check("a file it can't read is reported, not skipped silently", "slides.key" in _p.stdout
+      and "can't read .key files" in _p.stdout)
+_p2 = subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), "sources"],
+                     capture_output=True, text=True, env=_env2, timeout=90)
+check("…and only once, not on every command", "slides.key" not in _p2.stdout)
+_p3 = subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), "setup", "--provider", "groq",
+                      "--base-url", f"http://127.0.0.1:{PORT}/v1", "--key", "bad-key"],
+                     capture_output=True, text=True, env=_env2, timeout=90)
+check("setup with a refused key says so, doesn't save it, and exits 1", _p3.returncode == 1
+      and "Not saved" in _p3.stdout and "Saved" not in _p3.stdout.replace("Not saved", "")
+      and "lmstudio" in open(os.path.join(_h2, "config.json")).read())
+print()
+if FAILS:
+    print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))
+    sys.exit(1)
 print("all passed (curieosity_core)")

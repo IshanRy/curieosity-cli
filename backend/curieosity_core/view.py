@@ -121,9 +121,11 @@ class _Printer:
 class TurnView:
     """Owns the terminal for one turn: the chain, the streamed answer, the chain after it."""
 
-    def __init__(self, out=None, show_chain=True):
+    def __init__(self, out=None, show_chain=True, simple=False):
         self.out = out or sys.stdout
         self.show_chain = show_chain
+        self.simple = simple          # no chain: one line saying what's happening (a student's view)
+        self.agent = ""
         self.lock = threading.RLock()
         self.screen = look.Screen(self.out)
         self.steps, self.detail, self.warn = [], "", ""
@@ -190,6 +192,7 @@ class TurnView:
                     self.state = "chain"
                     self.steps = []
                 self.steps.append([NAMES.get(agent, agent), "run"])
+                self.agent = agent
                 self.detail = (f"{ev.get('provider', '')} · {ev.get('model', '')} · "
                                f"{int(ev.get('in_tokens') or 0):,} tokens in")
                 self.warn = ""
@@ -210,13 +213,14 @@ class TurnView:
                     self.steps[-1][1] = "fail"
                 line = (look.fg("error", "✗ ") + f"{NAMES.get(agent, agent)} · {ev.get('provider', '')}: "
                         + str(ev.get("error", "")))
-                if self.state == "chain":
+                if self.state == "chain" and self.show_chain:    # a student sees the outcome, not each try
                     self.screen.erase()
                     self.out.write(line + "\n")
                     self.out.flush()
             elif k == "wait":
                 why = str(ev.get("reason", "")).replace("rate limited: ", "")
-                self.warn = f"rate limit: waiting {ev.get('seconds')}s — {why}"
+                self.warn = (f"rate limit: waiting {ev.get('seconds')}s — {why}" if self.show_chain else
+                             f"waiting {ev.get('seconds')}s: the free model has a per-minute limit")
             elif k == "retry":
                 self.warn = str(ev.get("reason") or "trying again")
             elif k == "skip":
@@ -243,6 +247,12 @@ class TurnView:
                 "    " + (look.fg("warn", self.warn) if self.warn else look.fg("dim", self.detail))]
 
     def _draw(self, frame):
+        if self.simple and not self.show_chain and self.steps:
+            from .steps import DOING
+            el = f"{time.time() - self.t0:.0f}s"
+            what = self.warn or DOING.get(self.agent, "working")
+            self.screen.draw(["  " + look.fg("dim", f"{SPIN[frame % len(SPIN)]} {what}… {el}")])
+            return
         if not self.steps or not self.show_chain:
             return
         lines = self._chain(frame)

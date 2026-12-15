@@ -238,9 +238,19 @@ def _find_local() -> list:
 # ── the optional steps ──────────────────────────────────────────────────────
 def _backup(ui, cfg):
     print()
-    j = menu.pick([("No, that's it", ""),
-                   ("Yes, add a backup", "used when the first one fails or hits its free limit")],
-                  title="Add a backup provider?", style=ui.style, collapse=True)
+    tight = cfg["providers"][0]["name"] == "groq"
+    if tight:
+        print(ui.dim("  Groq's free tier allows each model 100 requests a day and 8,000 tokens a minute.\n"
+                     "  A question takes 3–4 requests, so across Groq's three models that's roughly 75–100\n"
+                     "  questions a day, at about one a minute. A free Gemini key as a backup takes over\n"
+                     "  when Groq runs out."))
+    yes = ("Yes, add a backup" + (" (recommended)" if tight else ""),
+           "used when the first one fails or hits its free limit")
+    no = ("No, that's it", "")
+    j = menu.pick([yes, no] if tight else [no, yes], title="Add a backup provider?", style=ui.style,
+                  collapse=True)
+    if tight:
+        j = {0: 1, 1: 0}.get(j, j)
     if j == 1:
         p = _choose(ui, cfg, exclude=[q["name"] for q in cfg["providers"]])
         if p:

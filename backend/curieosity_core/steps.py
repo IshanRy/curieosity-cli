@@ -198,3 +198,65 @@ class StepView:
                 self.out.flush()
         with self._lock:
             self._live = None
+
+
+class QuietView:
+    """What a student sees while models work, with /steps off: one line saying what's
+    happening ("⠹ writing questions… 4s"), erased when it's done, and a plain sentence when
+    it has to wait for a rate limit. No models, tokens or budgets: that's /steps."""
+
+    def __init__(self, stream=None):
+        self.out = stream or sys.stdout
+        self.tty = self.out.isatty()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self.doing, self.t0, self.shown, self.waited = "", time.time(), False, False
+
+    def begin(self):
+        self.doing, self.t0, self.waited = "", time.time(), False
+        if self.tty and self._thread is None:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._spin, daemon=True)
+            self._thread.start()
+
+    def end(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=1)
+            self._thread = None
+        with self._lock:
+            if self.shown:
+                self.out.write("\r\x1b[2K")
+                self.out.flush()
+                self.shown = False
+
+    def on_event(self, ev):
+        k, agent = ev.get("kind"), ev.get("agent", "")
+        with self._lock:
+            if k == "start":
+                self.doing = DOING.get(agent, "working")
+            elif k == "wait":
+                msg = (f"waiting {ev.get('seconds')}s: the free model has a per-minute limit"
+                       if "per minute" in str(ev.get("reason", "")) or "minute" in str(ev.get("reason", ""))
+                       else f"waiting {ev.get('seconds')}s for the model")
+                if self.tty:
+                    self.doing = msg
+                elif not self.waited:
+                    self.out.write(f"({msg})\n")
+                    self.out.flush()
+                self.waited = True
+        if self.tty and self._thread is None:
+            self.begin()
+
+    def _spin(self):
+        frame = 0
+        while not self._stop.wait(0.1):
+            frame += 1
+            with self._lock:
+                if not self.doing:
+                    continue
+                el = f"{time.time() - self.t0:.0f}s"
+                self.out.write("\r\x1b[2K" + _c("2", f"{'⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[frame % 10]} {self.doing}… {el}"))
+                self.out.flush()
+                self.shown = True

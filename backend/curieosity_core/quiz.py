@@ -121,10 +121,13 @@ def _from_gaps(curieosity, n, difficulty) -> dict:
     answer, even where a passage disagrees (a gap can come from a mistake in the notes)."""
     from .store import Store
     nid = curieosity.store.notebook_id
+    from . import gaps as gapmod
+    gapmod.rediagnose(curieosity)
     # Due check-ups first (today's allowance of them), then open gaps, most urgent first.
     checks = curieosity.store.due_checkups()
     rest = sorted((g for g in curieosity.store.open_misconceptions(limit=200)
-                   if g["id"] not in {x["id"] for x in checks}),
+                   if g["id"] not in {x["id"] for x in checks} and not g["pending"]
+                   and not g["description"].startswith("Picked “")),
                   key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nid, Store.urgency(g)[1:]))
     gaps = (list(checks) + rest)[:n]
     if not gaps:
@@ -189,6 +192,13 @@ def mark(curieosity, quiz_id: int, item: dict, chosen_index: int) -> dict:
     else:
         d = gaps.diagnose(curieosity, item, chosen)
         out["why"] = d["why"]
+        if d.get("failed"):
+            # No model could name the belief: keep the mistake to name later, rather than
+            # filing a label that gaps, next and fix can do nothing with.
+            gid = curieosity.store.add_pending_misconception(
+                d["gap"], {"item": item, "chosen": chosen}, topic=item.get("topic") or "")
+            out["gap"] = {"id": gid, "description": d["gap"], "new": True, "reopened": False, "pending": True}
+            return out
         out["gap"] = curieosity.record_gap(
             d["gap"], item.get("explanation") or f"The answer is {item['answer']}.",
             origin="quiz", topic=item.get("topic") or item.get("description", ""), why=d["why"])

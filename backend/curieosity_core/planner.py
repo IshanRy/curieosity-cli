@@ -103,6 +103,18 @@ def _match(label: str, topics: list) -> str:
     return best if best and _gap_overlap(best, label) >= 0.25 else ""
 
 
+def _match_loose(text: str, topics: list) -> str:
+    """Last resort: the one topic sharing the most (stemmed) words with `text`, if exactly
+    one does best. "Enzyme denaturation" → "Enzymes and catalysis"; a tie means unsure: ""."""
+    def stems(x):                # 5-letter stems: "enzyme" and "enzymes" are one word here
+        return {w[:5] for w in sp._topic_words(x)}
+    tw = stems(text)
+    scored = sorted(((len(tw & stems(t)), t) for t in topics), reverse=True)
+    if not scored or scored[0][0] == 0 or (len(scored) > 1 and scored[1][0] == scored[0][0]):
+        return ""
+    return scored[0][1]
+
+
 # ── 2. evidence ──────────────────────────────────────────────────────────────
 def evidence(curieosity, nb, topics: list) -> dict:
     """{topic: {"mastery": %, "answered": n}} from every quiz answer in this notebook."""
@@ -115,19 +127,48 @@ def evidence(curieosity, nb, topics: list) -> dict:
         for a in attempts:
             it = items.get(a["item"]) or {}
             t = (_match(it.get("topic") or "", topics) or _match(it.get("description") or "", topics)
-                 or _match(q["topic"] or "", topics))
+                 or _match(q["topic"] or "", topics)
+                 or _match_loose(f"{it.get('topic') or ''} {it.get('description') or ''}", topics)
+                 or _match_loose(it.get("question") or "", topics))
             if not t:
                 continue
             b = tally.setdefault(t, [0, 0])
             b[0] += 1 if a["correct"] else 0
             b[1] += 1
-    return {t: {"mastery": round(100.0 * r / n, 1), "answered": n} for t, (r, n) in tally.items()}
+    return {t: {"mastery": round(100.0 * r / n, 1), "answered": n, "right": r} for t, (r, n) in tally.items()}
+
+
+def estimate(ev_row) -> float:
+    """How well a topic is known, for PLANNING: cautious with few answers. One right answer
+    is not "100% known": (right + 1) / (answered + 2), so 1 of 1 → 67%, 0 of 3 → 20%."""
+    return round(100.0 * (ev_row.get("right", 0) + 1) / (ev_row["answered"] + 2), 1)
+
+
+def refresh(curieosity, nb, plan: dict) -> dict:
+    """The plan's topics with what your quizzes say NOW (a plan is saved when it's built;
+    quizzes taken since then would otherwise never show). -> the plan, updated in place;
+    plan["changed"] = topics whose results moved since it was built."""
+    topics = [t["topic"] for t in plan.get("topics", [])]
+    ev = evidence(curieosity, nb, topics)
+    changed = []
+    for t in plan.get("topics", []):
+        e = ev.get(t["topic"])
+        before = t.get("answered", 0)
+        t["answered"] = e["answered"] if e else 0
+        t["right"] = e.get("right", 0) if e else 0
+        t["mastery"] = e["mastery"] if e else None
+        if t["answered"] != before:
+            changed.append(t["topic"])
+    plan["changed"] = changed
+    return plan
 
 
 # ── the diagnostic: one question per topic ───────────────────────────────────
 def diagnostic(curieosity, nb, per_topic: int = 1, max_topics: int = 10) -> dict:
     """-> {items, topics}. Each item carries the topic it tests."""
-    topics = syllabus(curieosity, nb)[:max_topics]
+    old = curieosity.store.plan(nb["id"])
+    dropped = {x.lower() for x in (json.loads(old["excluded"]) if old else [])}
+    topics = [t for t in syllabus(curieosity, nb) if t.lower() not in dropped][:max_topics]
     if not topics:
         raise PlanError("This notebook has no notes to test you on yet — drop some files in first.")
     items: list = []
@@ -179,16 +220,20 @@ def build(curieosity, nb, *, exam=None, days=14, minutes=60, notes=True) -> dict
     if exam and not ev:
         raise PlanError("An exam plan is built from what you actually know, so take the diagnostic "
                         "first: curieosity diagnostic")
-    rows = [{"topic": t, "mastery": ev[t]["mastery"] if t in ev else None} for t in topics]
+    # Planned on a cautious estimate (few answers say little); shown as what really happened.
+    rows = [{"topic": t, "mastery": estimate(ev[t]) if t in ev else None} for t in topics]
     source = "diagnostic" if ev else "even"
-    if ev:   # topics with no evidence yet sit in the middle rather than being skipped
+    if ev:   # untested topics are planned as middling, but never SHOWN as a made-up score
         for r in rows:
             if r["mastery"] is None:
-                r["mastery"] = 60.0
+                r["mastery"] = 50.0
     plan = sp.build(rows, scope="exam" if exam else "normal", source=source, exam_date=exam,
                     days=days, daily_minutes=minutes, subject=nb["name"])
     for t in plan["topics"]:
-        t["answered"] = ev.get(t["topic"], {}).get("answered", 0)
+        e = ev.get(t["topic"])
+        t["answered"] = e["answered"] if e else 0
+        t["right"] = e.get("right", 0) if e else 0
+        t["mastery"] = e["mastery"] if e else None
     if notes:
         material = "\n\n".join(r["text"][:500] for r in _notebook_passages(curieosity, nb)[:8])
         try:

@@ -303,8 +303,10 @@ def _schedule(plan_topics: list, start: date, days: int, daily_minutes: int,
         sessions = max(t["sessions"], int(round(t["minutes"] / per)))   # the same time, in smaller blocks
         t["sessions"] = sessions
         # High priority starts immediately; low priority begins in the second half.
+        # (Medium topics in the first half start on day one too: with no diagnostic every
+        # topic is medium, and day one of a new plan used to be empty.)
         first = 0 if t["priority"] == "high" else (
-            min(days - 1, ti // max(1, n_topics // 2) + 1) if t["priority"] == "medium"
+            min(days - 1, ti // max(1, n_topics // 2)) if t["priority"] == "medium"
             else min(days - 1, days // 2))
         span = max(1, days - first - (1 if exam_mode else 0))
         for s in range(sessions):
@@ -364,6 +366,16 @@ def _schedule(plan_topics: list, start: date, days: int, daily_minutes: int,
                 keep.append(b)
                 used += b["minutes"]
         last["blocks"], last["minutes"] = keep, used
+
+    # Day one is never empty: a plan you can't start today isn't a plan.
+    if out and not out[0]["blocks"]:
+        for day in out[1:]:
+            if day["blocks"] and not (exam_mode and day is out[-1]):
+                b = day["blocks"].pop(0)
+                day["minutes"] -= b["minutes"]
+                out[0]["blocks"].append(b)
+                out[0]["minutes"] += b["minutes"]
+                break
 
     if exam_mode and out:
         out[-1] = {"date": out[-1]["date"], "day": out[-1]["day"],

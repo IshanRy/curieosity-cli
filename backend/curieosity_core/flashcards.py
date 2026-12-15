@@ -18,6 +18,7 @@ import time
 
 import prompts
 
+from .providers import NoModel
 from . import config, retrieve
 
 
@@ -30,18 +31,25 @@ def generate(curieosity, topic: str = "", n: int = 10) -> dict:
     if topic and not any("keywords" in p["why"] for p in passages):
         raise ValueError(f"Your notes don't mention {topic!r}. Use the word your notes use for it.")
     material = retrieve.as_material(passages)
-    cards, seen = [], set()
-    for _ in range(2):                                  # one top-up if too few came back usable
+    cards, seen, short = [], set(), ""
+    for rnd in range(3):                                # top-ups while too few came back usable
         want = n - len(cards)
         if want <= 0:
             break
-        obj = curieosity.llm.json("flashcards", "large", [
+        before = len(cards)
+        try:
+            obj = curieosity.llm.json("flashcards", "large", [
             {"role": "system", "content": prompts.get("_FLASHCARD_GEN_SYSTEM_PROMPT")},
             {"role": "user", "content":
                 f"Write {want} flashcards" + (f" on: {topic}" if topic else " on the key ideas")
                 + (f"\nDo not repeat these: {'; '.join(c['front'][:60] for c in cards)}" if cards else "")
                 + f'\n\nMATERIAL:\n"""\n{material[:12000]}\n"""'}],
-            max_tokens=300 + 120 * want, temperature=0.5) or {}
+                max_tokens=300 + 120 * want, temperature=0.5) or {}
+        except NoModel as e:
+            if not cards:
+                raise
+            short = f"the model stopped answering ({str(e).split(' — ')[-1][:120]})"
+            break
         for c in obj.get("cards") or []:
             if not isinstance(c, dict):
                 continue
@@ -51,9 +59,15 @@ def generate(curieosity, topic: str = "", n: int = 10) -> dict:
                 continue
             seen.add(front.casefold())
             cards.append({"front": front[:300], "back": back[:500]})
+        if rnd and len(cards) == before:      # a top-up that added nothing new: the notes are used up
+            short = "your notes on this didn't have enough different ideas for more without repeats"
+            break
     if not cards:
         raise ValueError("The model didn't write any usable cards — try again in a minute.")
-    return {"cards": cards[:n], "topic": topic or "key ideas", "passages": passages}
+    if len(cards) < n and not short:
+        short = "the model kept writing fewer than asked, or repeats"
+    return {"cards": cards[:n], "topic": topic or "key ideas", "passages": passages,
+            "short": short if len(cards) < n else ""}
 
 
 def save(nb, deck: dict, known: dict = None) -> str:
