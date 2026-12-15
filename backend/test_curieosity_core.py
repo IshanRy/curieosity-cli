@@ -685,9 +685,11 @@ check("curieosity open switches by name prefix", "Bio revision" in run("open", "
       and "osmosis" in run("search", "osmosis").stdout)
 out = subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), "quiz", "osmosis", "-n", "2"],
                      input="A\nB\n", capture_output=True, text=True, env=env, timeout=60)
-made = os.listdir(os.path.join(bio, "generated"))
+made = [f for f in os.listdir(os.path.join(bio, "generated")) if f.startswith("Quiz ")]
 check("a quiz is saved as Markdown in generated/", out.returncode == 0 and len(made) == 1
       and made[0].endswith(".md") and "## 1." in open(os.path.join(bio, "generated", made[0])).read())
+check("and Gaps.md is kept in the notebook alongside it",
+      os.path.exists(os.path.join(bio, "generated", "Gaps.md")))
 check("generated/ is never read back in as notes", "Quiz" not in run("sources").stdout.split("generated/")[0])
 
 # ── what came over from the web app: plans, the diagnostic, flashcards, re-teaching ──
@@ -1206,6 +1208,18 @@ check("the popup's wrapping keeps every word, within the width",
       " ".join(_pr._wrap_w("one question per topic, then a plan, extraordinarilylongwordhere", 12)).replace(" ", "")
       == "onequestionpertopic,thenaplan,extraordinarilylongwordhere"
       and all(len(x) <= 12 for x in _pr._wrap_w("one question per topic, then a plan, extraordinarilylongwordhere", 12)))
+# ── conversations and explanations, as files in the notebook ───────────────
+feed("chat", stdin="what is osmosis?\nand in plants?\n/exit\n")
+_chats = os.path.join(bio, "generated", "Chats")
+_files = sorted(os.listdir(_chats)) if os.path.isdir(_chats) else []
+_txt = open(os.path.join(_chats, _files[-1])).read() if _files else ""
+check("a chat is saved as one Markdown file in generated/Chats", bool(_files) and _files[-1].endswith(".md")
+      and "## You" in _txt and "what is osmosis?" in _txt and "and in plants?" in _txt and "## Curieosity" in _txt)
+feed("fix", stdin="\n")
+_ex = os.path.join(bio, "generated", "Explanations")
+_ef = os.listdir(_ex) if os.path.isdir(_ex) else []
+check("a fix session is saved in generated/Explanations", bool(_ef)
+      and "# Re-learning" in open(os.path.join(_ex, _ef[0])).read())
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))

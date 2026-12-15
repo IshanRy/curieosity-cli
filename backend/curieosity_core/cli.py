@@ -663,6 +663,16 @@ def _correction_summary(first, answer):
         print(look.fg("dim", "  " + ln.replace("fix: ", "changed: ")))
 
 
+def _keep(c, r):
+    """Copy the conversation (and the gaps, if this turn touched one) into the notebook's
+    generated/ folder, as files to read: see records.py."""
+    from . import records
+    nb = records.notebook_of(c.store, c.store.notebook_id)
+    records.chat(c.store, nb, r.get("session_id"))
+    if r.get("gap"):
+        records.gaps(c.store, nb)
+
+
 def _turn(c, msg, sid, quiet, debug):
     """Ask one message with the live chain and the streamed answer (in a terminal),
     or the step log (piped). -> the turn's result"""
@@ -677,6 +687,7 @@ def _turn(c, msg, sid, quiet, debug):
         finally:
             tv.end()
             c.llm.on_event, c.on_answer = old, None
+        _keep(c, r)
         return r, tv
     view_ = getattr(c.llm.on_event, "__self__", None)
     if view_:
@@ -684,6 +695,7 @@ def _turn(c, msg, sid, quiet, debug):
     r = c.ask(msg, sid)
     if view_:
         view_.end()
+    _keep(c, r)
     return r, None
 
 
@@ -1361,6 +1373,10 @@ def cmd_fix(a):
         open_.sort(key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nb["id"], Store.urgency(g)[1:]))
         gap = open_[0]
     print(bold(f"\nGap #{gap['id']}: ") + _wrap(gap["description"]))
+    from . import records
+    log = records.Explanation(nb, gap)
+    if log.path:
+        print(dim(f"saving this to {config.GENERATED}/Explanations/{os.path.basename(log.path)}"))
     state = reteach.start(c, gap)
     qid = c.store.add_quiz(f"re-teach: {gap['description'][:60]}", [])
     c.store.mark_quiz_kind(qid, "reteach")
@@ -1380,6 +1396,7 @@ def cmd_fix(a):
         if view:
             view.end()
         print(dim(f"\n— {reteach.STYLE_NAME.get(tag, tag)} —\n") + _wrap(text))
+        log.add(f"## {reteach.STYLE_NAME.get(tag, tag).capitalize()}", "", text, "")
         if not item:
             print(dim("\n(no check question came back that a second model agreed was right, so this one isn't "
                       "marked — ask about it in chat instead)"))
@@ -1388,11 +1405,16 @@ def cmd_fix(a):
         letters = "ABCD"[:len(item["options"])]
         for L, o in zip(letters, item["options"]):
             print(f"   {L}  {o}")
+        log.add("**Check:** " + item["question"], "", *[f"- {L}. {o}" for L, o in zip(letters, item["options"])], "")
         pick = _pick(letters)
         if pick is None:
             print(dim("stopped — the gap stays open"))
+            log.add("*Stopped here; the gap stays open.*", "")
             return
         r = reteach.answered(c, state, item, pick, qid)
+        log.add(f"You answered **{letters[pick]}**: " + ("right." if r["correct"] else
+                f"not quite; it's **{letters[item['correct_index']]}** ({r['answer']}).")
+                + (f" {r['explanation']}" if r.get("explanation") else ""), "")
         if r["correct"]:
             print(green("   ✓ right") + (dim("  — " + r["explanation"]) if r["explanation"] else ""))
             print(green(f"   gap #{gap['id']} closed.") if r["closed"] else
@@ -1716,6 +1738,10 @@ def _check_notes(c, about=""):
     if not r["total"]:
         print("There are no notes in this notebook yet.")
         return
+    from . import records
+    saved = records.notes_check(records.notebook_of(c.store, c.store.notebook_id), r, about)
+    if saved:
+        print(dim(f"saved: {config.GENERATED}/{os.path.basename(saved)}"))
     part = "" if r["checked"] >= r["total"] else f" ({r['checked']} of {r['total']} passages)"
     if not r["problems"]:
         print(green("✓ ") + f"Nothing wrong found in your notes{part}, and no two files disagree.")
@@ -2011,6 +2037,9 @@ def main(argv=None):
         if _LAST is not None and a.cmd not in ("trace",):
             from . import tracefile
             tracefile.save(_LAST.llm, a.cmd)
+        if _LAST is not None and a.cmd not in ("trace", "uninstall", "look"):
+            from . import records          # the gaps, as a file in the notebook, kept current
+            records.gaps(_LAST.store, records.notebook_of(_LAST.store, _LAST.store.notebook_id))
         _FAILED[0] = was        # a failed /command inside chat is not the chat failing
     return 0
 

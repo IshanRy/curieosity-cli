@@ -282,8 +282,10 @@ class Curieosity:
             out["error"] = str(e)
         self.store.add_message(sid, "user", message)
         if out.get("answer") and not out.get("error"):
+            rv = out.get("review") or {}
             self.store.add_message(sid, "assistant", out["answer"],
-                                   {"sources": out["sources"], "skill": out["skill"]})
+                                   {"sources": out["sources"], "skill": out["skill"],
+                                    "corrected": (rv.get("note") or "a mistake was fixed") if rv.get("applied") else ""})
         out["trace"] = self.llm.trace[start:]
         from . import tracefile
         out["trace_file"] = tracefile.save(self.llm, "ask", message=message, session_id=sid,

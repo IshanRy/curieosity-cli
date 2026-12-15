@@ -92,8 +92,15 @@ Like sessions in the web app. Each notebook is a folder in `~/Curieosity` (or `$
 
 ```
 ~/Curieosity/Chem paper 2/             your files: drop them in with Finder, or `curieosity add <file>`
-~/Curieosity/Chem paper 2/generated/   what Curieosity makes: every quiz, saved as Markdown
+~/Curieosity/Chem paper 2/generated/   everything Curieosity makes or says, as Markdown:
+    Chats/                  every conversation (chat and ask), updated after each message
+    Explanations/           every `fix` session: each explanation, the check, your answer
+    Gaps.md                 your gaps and where each is on the check-up ladder, kept current
+    Quiz <date> - <topic>.md, Flashcards <date> - <topic>.md (+ .tsv for Anki)
+    Study plan.md, Review <date>.md, Notes check <date>.md
 ```
+
+They're copies to read, search, print or share; the app keeps its own records, so deleting one changes nothing. `/folder` shows where they are, and Curieosity never reads `generated/` back in as notes.
 
 Curieosity reads the open notebook's folder before every command, and before every message in `chat`, so you can add, change or delete files whenever you like and it keeps up. Unchanged files are skipped, and a file it has already read in another notebook is linked instead of being read again. Searching, chatting and quizzes only use the open notebook's files. Your gaps are shared by all notebooks, because they're about you.
 
