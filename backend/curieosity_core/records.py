@@ -24,7 +24,7 @@ import os
 import re
 import time
 
-from . import config
+from . import config, texmath
 
 
 def _dir(nb, sub: str = "") -> str:
@@ -42,7 +42,7 @@ def _slug(s: str, n: int = 50) -> str:
 def _write(path: str, text: str) -> str:
     try:
         with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
+            f.write(texmath.render(text))
         return path
     except OSError:
         return ""

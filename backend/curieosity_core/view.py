@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import look
+from . import look, texmath
 from .steps import NAMES
 
 SPIN = "⠁⠂⠄⡀⢀⠠⠐⠈"          # one dot circling a braille cell: copper's single 4s electron
@@ -48,7 +48,7 @@ def wrap_tokens(tokens: list, width: int) -> list:
 
 def tokens_of(text: str) -> list:
     out = []
-    paras = str(text).replace("\r", "").split("\n")
+    paras = texmath.render(str(text)).replace("\r", "").split("\n")
     for i, para in enumerate(paras):
         out += [(w, None) for w in para.split()]
         if i < len(paras) - 1:
@@ -85,21 +85,46 @@ class _Printer:
     def __init__(self, out):
         self.out, self.width = out, answer_width()
         self.cur, self.lines, self.text = "", 0, ""
+        self.pending = ""          # arrived, but inside a formula that isn't finished yet
+        self.started = False
+        self.blank = 0             # blank lines just printed: never more than one in a row
 
     def _draw_cur(self):
         self.out.write("\r\x1b[2K" + look.fg("blue", GUTTER) + look.fg("white", self.cur))
 
     def feed(self, piece: str):
+        """`piece` is raw model text. LaTeX is turned into readable characters first, so a
+        formula is held back until it has all arrived (texmath.safe_cut)."""
         self.text += piece
+        self.pending += piece
+        cut = texmath.safe_cut(self.pending)
+        ready, self.pending = self.pending[:cut], self.pending[cut:]
+        if ready:
+            out = texmath.render(ready, edges=True)
+            if not self.started:                    # no blank line before an answer that opens with a formula
+                out = out.lstrip("\n")
+            if out:
+                self.started = True
+                self._emit(out)
+
+    def _emit(self, piece: str):
         for ch in piece:
             if ch == "\r":
                 continue
             if ch == "\n":
+                if not self.cur.strip():
+                    if self.blank >= 1:
+                        continue
+                    self.blank += 1
+                else:
+                    self.blank = 0
                 self._draw_cur()
                 self.out.write("\n")
                 self.lines += 1
                 self.cur = ""
                 continue
+            if not (ch == " " and not self.cur):
+                self.blank = 0
             self.cur += ch
             if len(self.cur) > self.width:
                 cut = self.cur.rfind(" ", 0, self.width + 1)
@@ -112,6 +137,9 @@ class _Printer:
         self.out.flush()
 
     def finish(self):
+        if self.pending:                       # an unfinished formula at the very end: show it as it is
+            rest, self.pending = self.pending, ""
+            self._emit(texmath.render(rest, edges=True))
         self._draw_cur()
         self.out.write("\n")
         self.lines += 1

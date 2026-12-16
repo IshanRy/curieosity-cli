@@ -50,7 +50,7 @@ import sys
 import textwrap
 import time
 
-from . import (config, flashcards as fcmod, gaps as gapmod, ingest, library, look, menu,
+from . import (texmath, config, flashcards as fcmod, gaps as gapmod, ingest, library, look, menu,
                notebooks as nbmod, planner, quiz as quizmod, reteach, retrieve, view, web)
 from .providers import LLM, NoModel
 from .steps import StepView
@@ -74,6 +74,7 @@ pink = lambda s: look.fg("pink", s)      # noqa: E731
 
 
 def _wrap(text, indent=""):
+    text = texmath.render(text)          # LaTeX → readable characters, wherever text is shown
     # The terminal's own width whenever there is a terminal (colour or not); 100 in a pipe.
     import shutil
     cols = shutil.get_terminal_size((102, 24)).columns if sys.stdout.isatty() else 102
@@ -1033,11 +1034,12 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
               + _wrap(it["question"]))
         letters = "ABCD"[:len(it["options"])]
         if menu.interactive():
-            pick = menu.pick(it["options"], keys=letters.lower(), style=_MENU_STYLE, wrap=True,
+            pick = menu.pick([texmath.render(o) for o in it["options"]], keys=letters.lower(),
+                             style=_MENU_STYLE, wrap=True,
                              hint="A–D or ↑↓ + Enter · q to stop")
         else:
             for L, o in zip(letters, it["options"]):
-                print(f"   {L}  {o}")
+                print(f"   {L}  {texmath.render(o)}")
             pick = _pick(letters)
         if pick is None:
             c.store.finish_quiz(qid, score)
@@ -1050,7 +1052,7 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
             score += 1
             print(green("   ✓ right") + (dim("  — " + m["explanation"]) if m["explanation"] else ""))
         else:
-            print(pink(f"   ✗ it's {letters[it['correct_index']]}: {m['answer']}"))
+            print(pink(f"   ✗ it's {letters[it['correct_index']]}: {texmath.render(m['answer'])}"))
             if m["why"]:
                 print(_wrap(m["why"], "     "))
             elif m["explanation"]:
@@ -1404,7 +1406,7 @@ def cmd_fix(a):
         print("\n" + bold("Check: ") + _wrap(item["question"]))
         letters = "ABCD"[:len(item["options"])]
         for L, o in zip(letters, item["options"]):
-            print(f"   {L}  {o}")
+            print(f"   {L}  {texmath.render(o)}")
         log.add("**Check:** " + item["question"], "", *[f"- {L}. {o}" for L, o in zip(letters, item["options"])], "")
         pick = _pick(letters)
         if pick is None:
@@ -1420,7 +1422,7 @@ def cmd_fix(a):
             print(green(f"   gap #{gap['id']} closed.") if r["closed"] else
                   dim(f"   one more right answer on this closes it (it'll come up in quizzes, or: curieosity fix {gap['id']})"))
             return
-        print(red(f"   ✗ it's {letters[item['correct_index']]}: {r['answer']}"))
+        print(red(f"   ✗ it's {letters[item['correct_index']]}: {texmath.render(r['answer'])}"))
         if r["next_tag"] is None:
             print("\n" + _wrap(reteach.rem.exhausted_message(gap["topic"] or "")))
             return

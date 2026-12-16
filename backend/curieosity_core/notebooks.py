@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 
-from . import config, ingest, library
+from . import texmath, config, ingest, library
 
 EMBED_BATCH = 32
 
@@ -339,5 +339,5 @@ def write_quiz(nb, topic: str, difficulty: str, items: list, answers: dict, scor
             lines += ["", f"> {it['explanation']}"]
         lines.append("")
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines))
+        fh.write(texmath.render("\n".join(lines)))
     return path
