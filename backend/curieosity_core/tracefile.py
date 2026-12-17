@@ -182,6 +182,12 @@ def render(data: dict, full: bool = False, only_call=None, pr=print, red=str, di
             for i, p in enumerate(pl.get("passages") or [], 1):
                 pr(f"  #{i} {_short(p.get('name'), 40)} {p.get('page') or ''}  " + dim(f"{p.get('why')}"))
                 pr(dim("      " + _short(p.get("text"), 220 if not full else 4000)))
+        if pl.get("recall"):
+            pr(f"  recall    {_short(pl['recall'].get('why'), 160)}")
+        if pl.get("pick"):
+            pk = pl["pick"]
+            pr(f"  pick      " + (pk.get("fallback") or f"kept {len(pk.get('kept') or [])} of {pk.get('lines')} "
+                                  f"lines ({' → '.join(str(x) for x in pk.get('chars') or [])} chars)"))
         if "tutor_answer" in pl:
             pr(f"  tutor     covered={pl.get('covered')}  " + _short(pl["tutor_answer"], 220 if not full else 8000))
         if pl.get("review"):

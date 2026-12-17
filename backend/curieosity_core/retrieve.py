@@ -122,3 +122,101 @@ def as_material(passages: list) -> str:
     """Passages in the form the tutor prompt expects: each prefixed [file]."""
     return "\n\n".join(f"[{p['name']}{' ' + p['page'] if p.get('page') else ''}]\n{p['text']}"
                        for p in passages)
+
+
+# ── picking the lines a message needs, by number ────────────────────────────
+# The passages are cut into lines (sentences, or a line of a list), each given a
+# number. The small model answers with numbers only; the code puts those lines back
+# together, word for word, in their own order. Nothing a model writes ever becomes
+# "your notes": it can choose lines, never compose them.
+
+# Not a sentence end: "e.g. The", "Fig. 3", "approx. 5"
+_ABBREV = {"e.g", "i.e", "etc", "vs", "fig", "figs", "eq", "eqs", "approx", "no", "dr", "mr", "mrs", "ms",
+           "st", "p", "pp", "ca", "cf", "al", "ch", "sec", "vol"}
+_SENT_END = re.compile(r"[.!?](?=\s+[\"“'(\[]?[A-Z0-9])")
+SHORT_LINE = 40         # a shorter line (a heading, "Key points:") is joined to the one after it
+
+
+def _sentences(line: str) -> list:
+    out, start = [], 0
+    for m in _SENT_END.finditer(line):
+        before = line[start:m.start()]
+        word = before.rsplit(None, 1)[-1] if before.strip() else ""
+        if word.lower() in _ABBREV or (len(word) == 1 and word.isupper()):   # "e.g." or "J. Smith"
+            continue
+        out.append(line[start:m.end()].strip())
+        start = m.end()
+    if line[start:].strip():
+        out.append(line[start:].strip())
+    return out
+
+
+def split_lines(text: str) -> list:
+    """`text` as [(separator, line)]: its sentences and list lines, in order, each with the
+    whitespace that came before it ("\\n" or " "), so joining them gives the text back."""
+    units = []
+    for raw in str(text or "").split("\n"):
+        for i, s in enumerate(_sentences(raw.strip())):
+            units.append(["\n" if i == 0 else " ", s])
+    merged = []
+    for sep, s in units:
+        if merged and len(merged[-1][1]) < SHORT_LINE:
+            merged[-1][1] += sep + s
+        else:
+            merged.append([sep, s])
+    if merged:
+        merged[0][0] = ""
+    return [tuple(u) for u in merged]
+
+
+def numbered(passages: list) -> tuple:
+    """-> (the passages as numbered lines for the model, [(passage index, separator, line)])."""
+    lines, text = [], []
+    for pi, p in enumerate(passages):
+        text.append(f"[{p['name']}{' ' + p['page'] if p.get('page') else ''}]")
+        for sep, s in split_lines(p["text"]):
+            lines.append((pi, sep, s))
+            text.append(f"{len(lines)}. {s}")
+        text.append("")
+    return "\n".join(text).strip(), lines
+
+
+def parse_numbers(v, n: int) -> list:
+    """The line numbers in a model's answer ({"keep": [3, "5-7"]} or a bare list), in range,
+    sorted, each once."""
+    if isinstance(v, dict):
+        v = v.get("keep", v.get("lines", []))
+    if not isinstance(v, list):
+        v = [v]
+    got = set()
+    for x in v:
+        for a, b in re.findall(r"(\d+)\s*(?:[-–]\s*(\d+))?", str(x)):
+            lo, hi = int(a), int(b or a)
+            got.update(i for i in range(lo, min(hi, lo + 50) + 1) if 1 <= i <= n)
+    return sorted(got)
+
+
+def picked_material(passages: list, lines: list, keep: list) -> str:
+    """The kept lines, word for word, under their file labels, in their own order;
+    "…" where lines between two kept ones were left out."""
+    keep = set(keep)
+    blocks = []
+    for pi, p in enumerate(passages):
+        mine = [(i + 1, sep, s) for i, (q, sep, s) in enumerate(lines) if q == pi]
+        if not any(n in keep for n, _, _ in mine):
+            continue
+        body, prev = "", None
+        for n, sep, s in mine:
+            if n not in keep:
+                continue
+            if prev is None:
+                body = ("… " if n != mine[0][0] else "") + s
+            elif n == prev + 1:
+                body += (sep or " ") + s
+            else:
+                body += "\n… " + s
+            prev = n
+        if prev != mine[-1][0]:
+            body += " …"
+        blocks.append(f"[{p['name']}{' ' + p['page'] if p.get('page') else ''}]\n{body}")
+    return "\n\n".join(blocks)

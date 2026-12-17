@@ -57,6 +57,7 @@ def _vec(text):
     return v
 
 
+PICK_USERS, PICK_MODE = [], {"mode": "normal"}
 REVIEW_SYSTEMS, TUTOR_SYSTEMS, TUTOR_USERS, BODIES, STREAMED, QUIZ_USERS = [], [], [], [], [], []
 ROUTES = {   # message text -> what the fake router says
     "explain that more simply": {"can_answer": True, "skill": "documents",
@@ -176,6 +177,15 @@ def _reply(messages):
              "options": ["A) High water potential to low", "Low to high", "It does not move", "Only up"],
              "correct_index": 0, "explanation": "Water moves down its water potential gradient.",
              "description": asked[i % len(asked)] if asked else "direction of osmosis"} for i in range(n)]})
+    if "You choose which lines of a student's notes" in system:
+        CALLS.append("pick")
+        PICK_USERS.append(user)
+        if PICK_MODE["mode"] == "empty":
+            return json.dumps({"keep": []})
+        msg = set(w for w in re.findall(r"[a-z]{5,}", user.split("NUMBERED LINES:")[0].lower()))
+        keep = [int(n) for n, line in re.findall(r"^(\d+)\. (.*)$", user, re.M)
+                if msg & set(re.findall(r"[a-z]{5,}", line.lower()))]
+        return json.dumps({"keep": keep[:3] + ["999"]})      # a number out of range is ignored
     if "You are Curieosity" in system:
         CALLS.append("tutor")
         TUTOR_SYSTEMS.append(system)
@@ -368,14 +378,90 @@ check("material is labelled with its file", retrieve.as_material(hits).startswit
 print("tutor")
 CALLS.clear()
 r = c.ask("explain osmosis in plant cells")
-check("a turn runs router → tutor → review", CALLS[:1] == ["num_ctx=16384"] and
-      [x for x in CALLS if not x.startswith("num_ctx")] == ["router", "tutor", "review"])
+check("a turn runs router → pick → tutor → review", CALLS[:1] == ["num_ctx=16384"] and
+      [x for x in CALLS if not x.startswith("num_ctx")] == ["router", "pick", "tutor", "review"])
 check("the reply survives a fenced, trailing-comma JSON", r["answer"].startswith("Osmosis is water"))
 check("sources are reported", r["sources"] == ["osmosis.md"])
 check("the dead provider was skipped, and the trace says why",
       any(t.get("error", "").startswith("not reachable") for t in r["trace"]))
 check("a bare question does not spend a memory call", "memory" not in CALLS)
 check("Ollama gets a context window big enough for the prompt", "num_ctx=16384" in CALLS)
+CALLS.clear()
+r = c.ask("explain osmosis in plant cells")
+# ── picking lines by number ─────────────────────────────────────────────────
+_pl = c.last_pipeline
+_whole = "\n".join(p["text"] for p in _pl["passages"])
+_got = TUTOR_USERS[-1].split('"""')[1]
+_kept_lines = [ln.lstrip("… ").rstrip(" …") for ln in _got.splitlines()
+               if ln.strip() and not re.match(r"^\[[^\]]+\]$", ln.strip())]
+check("pick: the tutor gets fewer characters of notes than were found",
+      _pl["pick"]["chars"][1] < _pl["pick"]["chars"][0] and len(_got) < len(_whole))
+check("pick: every line the tutor gets is copied word for word from the passages",
+      _kept_lines and all(" ".join(x.split()) in " ".join(_whole.split()) for x in _kept_lines))
+check("pick: a number out of range is ignored", all(1 <= n <= _pl["pick"]["lines"] for n in _pl["pick"]["kept"]))
+check("pick: the reviewer still checks against the whole passages",
+      " ".join(_pl["passages"][-1]["text"].split())[:200] in " ".join(c.llm.trace[-1]["messages"][-1]["content"].split()))
+check("pick: the model is shown numbered lines under their file labels",
+      re.search(r"^1\. ", PICK_USERS[-1], re.M) and "[osmosis.md" in PICK_USERS[-1])
+PICK_MODE["mode"] = "empty"
+c.ask("explain osmosis in plant cells")
+check("pick: an empty pick gives the tutor the passages whole, not nothing",
+      c.last_pipeline["pick"].get("fallback") and "picked_material" not in c.last_pipeline
+      and " ".join(c.last_pipeline["passages"][0]["text"].split())[:150]
+      in " ".join(TUTOR_USERS[-1].split()))
+PICK_MODE["mode"] = "normal"
+os.environ["CURIEOSITY_SKIP"] = "pick"
+CALLS.clear()
+c.ask("explain osmosis in plant cells")
+check("pick: CURIEOSITY_SKIP=pick turns it off", "pick" not in CALLS)
+os.environ.pop("CURIEOSITY_SKIP")
+from curieosity_core import retrieve as _rt  # noqa: E402
+check("pick: 'e.g.' and initials don't end a sentence; a real full stop does",
+      [s for _, s in _rt.split_lines("Water moves by osmosis, e.g. into root hair cells from the soil. "
+                                     "It was named by J. Smith in a paper long ago.")]
+      == ["Water moves by osmosis, e.g. into root hair cells from the soil.",
+          "It was named by J. Smith in a paper long ago."])
+check("pick: ranges are read, junk is ignored", _rt.parse_numbers({"keep": [1, "3-5", "x", 40]}, 10) == [1, 3, 4, 5])
+# ── turn-numbered memory ────────────────────────────────────────────────────
+from curieosity_core import memory as _mem  # noqa: E402
+_sid = c.store.new_session()
+_talk = [("user", "how does photosynthesis use chlorophyll and sunlight energy"),
+         ("assistant", "Photosynthesis: chlorophyll absorbs sunlight energy to make glucose from carbon dioxide."),
+         ("user", "what are enzymes"), ("assistant", "Enzymes are biological catalysts."),
+         ("user", "what does amylase digest"), ("assistant", "Amylase breaks starch into sugars."),
+         ("user", "is diffusion passive"), ("assistant", "Yes, diffusion needs no energy from respiration."),
+         ("user", "what is turgor pressure"), ("assistant", "Turgor pressure is water pushing on the cell wall.")]
+for _r, _t in _talk:
+    c.store.add_message(_sid, _r, _t)
+check("memory: every message gets its turn number, in order",
+      [m["turn"] for m in c.store.turns_with_vectors(_sid)] == list(range(1, 11)))
+CALLS.clear()
+_rec = _mem.recall(c.store, c.llm, _sid, "go back to photosynthesis chlorophyll sunlight energy")
+check("memory: an older turn the message is about is recalled, with the other half of its exchange",
+      [t["turn"] for t in _rec["turns"]] == [1, 2])
+check("memory: recall calls no chat model", not [x for x in CALLS if not x.startswith("num_ctx")])
+check("memory: each message is embedded once and kept",
+      all(r["embedding"] for r in c.store.turns_with_vectors(_sid)))
+_rec2 = _mem.recall(c.store, c.llm, _sid, "turgor pressure water pushing cell wall")
+check("memory: nothing is recalled when the last few turns already cover it", _rec2["turns"] == [])
+_rec3 = _mem.recall(c.store, c.llm, _sid, "plate tectonics volcano eruption")
+check("memory: nothing is recalled when nothing earlier matches", _rec3["turns"] == [])
+_short_sid = c.store.new_session()
+c.store.add_message(_short_sid, "user", "photosynthesis chlorophyll sunlight energy")
+check("memory: a conversation that fits the window has nothing to recall",
+      _mem.recall(c.store, c.llm, _short_sid, "photosynthesis chlorophyll sunlight")["turns"] == [])
+c.ask("go back to photosynthesis chlorophyll sunlight energy", _sid)
+check("memory: the tutor gets recalled turns, labelled with their turn numbers",
+      "EARLIER IN THIS CONVERSATION" in TUTOR_USERS[-1] and "[turn 1] Student:" in TUTOR_USERS[-1]
+      and "[turn 2] You (the tutor):" in TUTOR_USERS[-1] and "this message is turn 11" in TUTOR_USERS[-1])
+check("memory: the recall is in the trace", c.last_pipeline.get("recall", {}).get("turns"))
+check("memory: the new message and reply are numbered after the rest",
+      [m["turn"] for m in c.store.turns_with_vectors(_sid)][-2:] == [11, 12])
+os.environ["CURIEOSITY_EMBEDDER"] = "none"
+_none = Curieosity(config.load(), c.store, LLM(config.load()))
+check("memory: with no embedder, nothing is recalled and nothing breaks",
+      _mem.recall(_none.store, _none.llm, _sid, "photosynthesis chlorophyll")["turns"] == [])
+os.environ["CURIEOSITY_EMBEDDER"] = "provider"
 
 r2 = c.ask("tell me about osmosis and moons", r["session_id"])
 check("a problem the reviewer finds is fixed by the tutor, not rewritten by the reviewer",

@@ -10,7 +10,8 @@ Tables
   chunks          the passages a source was cut into, with an embedding if any
   chunks_fts      full-text index over chunks (SQLite FTS5, ranked by BM25)
   sessions        a conversation
-  messages        its turns, with which passages each reply was written from
+  messages        its turns, numbered (turn 1, 2, 3… per conversation), with which passages
+                  each reply was written from and an embedding for recalling it later (memory.py)
   misconceptions  wrong beliefs you stated or showed, open until you prove otherwise
   quizzes         a generated quiz, its items and score
   attempts        each answer you gave, right or wrong
@@ -92,7 +93,11 @@ _ADDED_COLUMNS = (("sessions", "notebook_id", "INTEGER"), ("quizzes", "notebook_
                   ("misconceptions", "step", "INTEGER"), ("misconceptions", "due_at", "REAL"),
                   ("misconceptions", "retired_at", "REAL"), ("misconceptions", "last_check_at", "REAL"),
                   # a quiz mistake no model could name yet: the question and answer, to try again
-                  ("misconceptions", "pending", "TEXT"))
+                  ("misconceptions", "pending", "TEXT"),
+                  # turn-numbered chat memory (memory.py): the turn's place in its conversation,
+                  # and its embedding, made the first time an older turn might need recalling
+                  ("messages", "turn", "INTEGER"), ("messages", "embedding", "TEXT"),
+                  ("messages", "embed_model", "TEXT"))
 
 DAY = 86400.0
 # Waits after right answer 1, 2, 3, 4. The 5th, at the 60-day check, retires the gap.
@@ -155,6 +160,9 @@ class Store:
                         "WHERE step IS NULL AND resolved_at IS NULL", (LADDER_DAYS[0] * DAY,))
         self.db.execute("UPDATE misconceptions SET step = ?, due_at = resolved_at + ? "
                         "WHERE step IS NULL AND resolved_at IS NOT NULL", (CLOSE_AT, LADDER_DAYS[1] * DAY))
+        # Messages saved before turns were numbered: number them by their order.
+        self.db.execute("UPDATE messages SET turn = (SELECT COUNT(*) FROM messages m2 WHERE "
+                        "m2.session_id = messages.session_id AND m2.id <= messages.id) WHERE turn IS NULL")
         self.db.commit()
         self._lock = threading.Lock()
         self.notebook_id: Optional[int] = None   # set by notebooks.use(); None = every source
@@ -360,8 +368,9 @@ class Store:
 
     def add_message(self, session_id, role, content, meta=None):
         now = time.time()
-        self._x("INSERT INTO messages(session_id, role, content, meta, created_at) VALUES (?,?,?,?,?)",
-                (session_id, role, content, json.dumps(meta or {}), now))
+        self._x("INSERT INTO messages(session_id, role, content, meta, created_at, turn) VALUES "
+                "(?,?,?,?,?, (SELECT COALESCE(MAX(turn), 0) + 1 FROM messages WHERE session_id = ?))",
+                (session_id, role, content, json.dumps(meta or {}), now, session_id))
         self._x("UPDATE sessions SET updated_at = ?, title = CASE WHEN title = '' THEN ? ELSE title END "
                 "WHERE id = ?", (now, content[:60] if role == "user" else "", session_id))
 
@@ -370,9 +379,20 @@ class Store:
                          "ORDER BY id", (session_id,))
 
     def recent_messages(self, session_id, limit=6):
-        rows = self._all("SELECT role, content FROM messages WHERE session_id = ? "
+        rows = self._all("SELECT role, content, turn FROM messages WHERE session_id = ? "
                          "ORDER BY id DESC LIMIT ?", (session_id, limit))
         return list(reversed(rows))
+
+    def turns_with_vectors(self, session_id):
+        """Every message of a conversation, oldest first, with its turn number and embedding."""
+        return self._all("SELECT id, turn, role, content, embedding, embed_model FROM messages "
+                         "WHERE session_id = ? ORDER BY id", (session_id,))
+
+    def set_message_vectors(self, pairs, embed_model):
+        with self._lock:
+            self.db.executemany("UPDATE messages SET embedding = ?, embed_model = ? WHERE id = ?",
+                                [(json.dumps(v), embed_model, mid) for mid, v in pairs])
+            self.db.commit()
 
     # ── misconceptions ──────────────────────────────────────────────────────
     # The check-up ladder. A gap you've never got right is simply open. Each right

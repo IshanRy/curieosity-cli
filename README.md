@@ -237,7 +237,11 @@ While a message is answered you see one line saying what's happening ("⠹ readi
   3 model calls · 8,143 tokens in · 60 out · 14.2s
 ```
 
-**route** decides what kind of message it is, **find** searches the notebook (no model), **write** is the tutor's answer, **check** is the reviewer, **remember** looks for a misconception (only when you state something). `tok/min left` is your provider's own count of your per-minute allowance, when it reports one (Groq and OpenAI do).
+**route** decides what kind of message it is, **recall** brings back older turns of the chat if needed (no model, see below), **find** searches the notebook (no model), **pick** chooses which lines of what was found the message needs, **write** is the tutor's answer, **check** is the reviewer, **remember** looks for a misconception (only when you state something).
+
+**pick.** The passages that were found are cut into numbered lines (sentences, or lines of a list), and the small model answers with line numbers only. The code copies those lines word for word into the tutor's prompt, with `…` where lines were left out, so the model can choose your notes but never rewrite them. The reviewer still checks the answer against the whole passages. If the pick comes back empty or unreadable, the tutor gets the passages whole, as before. Short notes (under ~2,500 characters) skip it, since there's nothing to save. `CURIEOSITY_SKIP=pick` turns it off.
+
+**recall.** Every message is numbered in its conversation (turn 1, 2, 3…). The tutor always gets the last 5 word for word. When there are older turns, they're embedded (once each, with the same local embedder as your notes) and compared with your message plus the subject the router worked out. An older turn comes back only if it's close to the message *and* closer than anything in the last 5, so "why?" after an answer recalls nothing, while "go back to the osmosis thing" twenty messages later does. Up to 2 exchanges come back, each a question with its answer, labelled with their turn numbers. No chat model is called for this. Without an embedder there's no recall, only the last 5. `CURIEOSITY_SKIP=recall` turns it off. `tok/min left` is your provider's own count of your per-minute allowance, when it reports one (Groq and OpenAI do).
 
 Rate limits: a wait of up to a minute is sat out with a countdown and the call retried. A daily limit, or a prompt bigger than the model's whole per-minute allowance, fails at once with that reason, because waiting can't fix it.
 

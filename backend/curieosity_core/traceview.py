@@ -33,7 +33,7 @@ except ImportError:          # Windows
 
 NAMES = {"router": "route", "tutor": "write", "review": "check", "revise": "revise", "memory": "remember",
          "gap_same": "same gap?", "gap_match": "gap credit", "diagnose": "diagnose", "vision": "read picture",
-         "quiz": "write quiz", "embed": "embed"}
+         "quiz": "write quiz", "embed": "embed", "pick": "pick"}
 
 
 # ── turning a trace into steps ──────────────────────────────────────────────
@@ -160,6 +160,12 @@ def steps(data: dict) -> list:
         if c.get("agent") == "tutor" and "tutor_answer" in pl:
             st["summary"] = ("covered · " if pl.get("covered") is not False else "NOT covered · ") + _short(
                 pl.get("tutor_answer"), 70)
+        if c.get("agent") == "pick" and pl.get("pick"):
+            pk = pl["pick"]
+            st["summary"] = _short(pk.get("fallback") or f"kept {len(pk.get('kept') or [])} of "
+                                   f"{pk.get('lines')} lines", 80)
+            if pl.get("picked_material"):
+                st["sections"].insert(0, ("What the tutor got", "", pl["picked_material"]))
         if c.get("agent") == "review" and pl.get("review"):
             rv = pl["review"]
             verdict = "ok" if rv.get("supported") is not False else "found problems"
@@ -168,6 +174,8 @@ def steps(data: dict) -> list:
                                          ["the reviewer found problems" + (" (fixed)" if rv.get("applied") else "")])
             st["sections"].insert(0, ("Verdict", "", json.dumps(rv, indent=2, ensure_ascii=False)))
         out.append(st)
+        if c.get("agent") == "router" and pl.get("recall"):
+            out.append(_recall_step(pl))
     if "search_query" in pl and not placed_find:
         out.insert(min(2, len(out)), _find_step(pl))
     if data.get("answer") is not None:
@@ -181,6 +189,16 @@ def steps(data: dict) -> list:
         out.append({"name": "shown", "where": "", "stats": "", "secs": "", "ok": True, "flags": pf,
                     "summary": _short(pl.get("ended_at") or shown, 80), "sections": secs})
     return out
+
+
+def _recall_step(pl) -> dict:
+    rc = pl["recall"]
+    turns = rc.get("turns") or []
+    body = "\n".join(f"turn {t.get('turn')}  {t.get('role')}  ({t.get('score')})" for t in turns)
+    return {"name": "recall", "where": "this chat", "stats": f"{len(turns)} turns", "secs": "", "ok": True,
+            "flags": [], "summary": _short(rc.get("why") or "", 80),
+            "sections": [("Recalled", f"{len(turns)}", body or "Nothing: the last few turns were enough."),
+                         ("Why", "", f"{rc.get('why')}\nbest recent turn: {rc.get('best_recent')}")]}
 
 
 def _find_step(pl) -> dict:

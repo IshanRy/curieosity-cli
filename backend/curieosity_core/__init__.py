@@ -21,8 +21,10 @@ New, for running on your own machine:
   reteach      re-teaching one gap in up to three styles, checked each time
   notebooks    a folder per notebook in ~/Curieosity, kept in step with the database;
                quizzes saved as Markdown in its generated/ folder
-  retrieve     keyword (FTS5/BM25) + meaning (embeddings) search, fused
-  tutor        one turn: route → find → write → review → remember
+  retrieve     keyword (FTS5/BM25) + meaning (embeddings) search, fused; and the notes cut
+               into numbered lines, so a model can pick lines by number, never rewrite them
+  memory       turn-numbered chat memory: older turns recalled by meaning (embedder, no model)
+  tutor        one turn: route → recall → find → pick → write → review → remember
   quiz         quizzes from your notes; wrong answers become gaps, right ones close them
   web          Firecrawl search/read, hosted with your key or self-hosted
   cli          the `curieosity` command

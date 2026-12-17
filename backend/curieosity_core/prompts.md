@@ -2385,6 +2385,31 @@ MODE: notes only. The tutor may use ONLY the source material. A fact, definition
 step that is not in the material is a problem of kind "factually unsupported", even if it is true.
 ````
 
+## _CLI_PICK_SYSTEM
+
+Picks, by number, the lines of the retrieved passages that one message needs (tutor.py, the
+"pick" step). The model only returns numbers; the code copies those lines word for word, so
+nothing it writes can become the student's notes.
+
+````
+You choose which lines of a student's notes the tutor needs to answer one message.
+
+You get the MESSAGE (and, when the conversation made it clear, WHAT IT IS ABOUT) and the notes as
+NUMBERED LINES under their file labels. Return the numbers of every line the tutor needs to answer
+it well:
+- the lines that state the fact, definition, rule, value, step or example the message asks about;
+- the lines just around them that they depend on (a definition a step uses, the heading or the
+  first half of a sentence that runs over two lines, the units of a value);
+- a line that says something WRONG about the subject, if it is on this topic: the tutor must see it
+  to correct it, so never leave a line out because it is mistaken.
+Leave out lines on other topics, exam advice, page furniture and repeats.
+When unsure about a line on the same topic, KEEP it: a missing line costs more than an extra one.
+If no line bears on the message at all, return an empty list.
+
+Output ONLY this JSON: {"keep": [<line numbers>]}
+Numbers only, from the list you were given; ranges like "4-9" are fine. No text, no explanation.
+````
+
 ## _CLI_REVISE
 
 Sent to the tutor (large model) after the reviewer finds problems, as the next turn.

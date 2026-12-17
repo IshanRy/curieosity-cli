@@ -3,12 +3,17 @@
 The same prompts as the web app (prompts.md), run as a shorter pipeline:
 
   1. route      small model  _ROUTER_SYSTEM_PROMPT   what kind of message is this?
+  1b. recall    no model     memory.recall           older turns of this chat, if the last few
+                                                     don't already cover the message (embedder only)
   2. find       no model     retrieve.search         passages from your notes
-  3. write      large model  _CONVERSATION_SYSTEM_PROMPT (+ the style rules)
+  2b. pick      small model  _CLI_PICK_SYSTEM        which numbered lines of them the message needs;
+                                                     the code copies those lines word for word
+  3. write      large model  _CONVERSATION_SYSTEM_PROMPT (+ the style rules), on the picked lines
   4. review     small model  _REVIEW_SYSTEM          is every claim in the notes? did it teach?
+                                                     (checked against the WHOLE passages)
   5. remember   small model  _CHAT_MISCONCEPTION_SYSTEM  did you state something wrong?
 
-Three or four calls a turn instead of the web app's ~15. What is NOT here, and
+Three to five calls a turn instead of the web app's ~15. What is NOT here, and
 so is honest to say: the intent pass, decomposition of multi-part questions,
 the re-ranker, the coverage/covers checks, scrutiny of maths and diagrams. The
 review step is the safety net for most of what those caught; the rest are
@@ -21,7 +26,7 @@ from typing import Optional
 
 import prompts
 
-from . import config, retrieve
+from . import config, memory, retrieve
 from .grading import _same_gap  # noqa: F401  (gap focus for a topic)
 from .providers import LLM, NoModel
 from .review import parse_review
@@ -42,6 +47,7 @@ PRACTICE = {"question": ("quiz", 1), "quiz": ("quiz", 5), "test": ("quiz", 10),
 SKILL_ADDENDA = {"math": "_CLI_SKILL_MATH", "diagram": "_CLI_SKILL_DIAGRAM",
                  "explain_mistake": "_CLI_SKILL_MISTAKE"}
 ROUTER_ANSWER_MAX = 220     # a router reply longer than this is teaching, not a hello
+PICK_MIN_CHARS = 2500       # notes shorter than this go to the tutor whole: picking would save nothing
 _REDO = re.compile(r"\b(simpl|again|another way|differently|more detail|elaborate|shorter|longer|"
                    r"example|the other|that one|why|how come|explain|go on|continue|expand)", re.I)
 # Messages that need no subject facts: hello, thanks, ok, bye, who are you, reply in French…
@@ -272,11 +278,11 @@ class Curieosity:
         """-> {answer, session_id, skill, action, sources, review, gap, trace}"""
         start = len(self.llm.trace)
         sid = session_id or self.store.new_session()
-        recent = self.store.recent_messages(sid, limit=6)
+        recent = self.store.recent_messages(sid, limit=memory.WINDOW)
         out = {"session_id": sid, "skill": "", "action": None, "sources": [], "review": None,
                "gap": None}
         try:
-            out.update(self._turn(message, recent))
+            out.update(self._turn(message, recent, sid))
         except NoModel as e:
             out["answer"] = f"(No model answered: {e})"
             out["error"] = str(e)
@@ -294,11 +300,11 @@ class Curieosity:
                                            pipeline=self.last_pipeline, answer=out.get("answer", ""))
         return out
 
-    def _turn(self, message: str, recent: list) -> dict:
+    def _turn(self, message: str, recent: list, session_id: Optional[int] = None) -> dict:
         # Long enough that "explain that again" still has the explanation it means.
         turns = [{"role": "assistant" if t["role"] == "assistant" else "user",
                   "content": str(t["content"])[:2000 if t["role"] == "assistant" else 1000]}
-                 for t in recent[-5:]]
+                 for t in recent[-memory.WINDOW:]]
         last_user = next((t["content"] for t in reversed(turns) if t["role"] == "user"), "")
         state = "" if _skip("gaps") else self.student_state(f"{message}\n{last_user}".strip())
         pl = self.last_pipeline = {"history_turns": len(turns), "gaps_given": state}
@@ -367,8 +373,21 @@ class Curieosity:
                                   "you get a quiz question wrong or say something that isn't right. "
                                   "Want a quick quiz to find some?", "skill": skill}
 
+        # 1b. Recall ──────────────────────────────────────────────────────
+        # Older turns of this conversation, by meaning, only when the last few don't
+        # already cover the message. No model call: the embedder and some arithmetic.
+        rec = {"turns": []}
+        if session_id and not _skip("recall"):
+            about = message if not target or target.lower() in message.lower() else f"{message} {target}"
+            rec = memory.recall(self.store, self.llm, session_id, about)
+            pl["recall"] = {"why": rec.get("why"), "best_recent": rec.get("best_recent"),
+                            "turns": [{k: t[k] for k in ("turn", "role", "score")} for t in rec["turns"]]}
+        recalled_user = next((t["content"] for t in rec["turns"] if t["role"] == "user"), "")
+
         # 2. Find ──────────────────────────────────────────────────────────
-        query = self._search_query(message, target, last_user)
+        # A short follow-up borrows words to search with: from the recalled turn when
+        # recall found one (it matched better than anything recent), else the last question.
+        query = self._search_query(message, target, recalled_user or last_user)
         if _OVERVIEW.search(message) or not retrieve.content_words(query):
             passages = retrieve.overview(self.store, k=6)
             pl["search_mode"] = "overview: the opening passage of each file"
@@ -378,6 +397,15 @@ class Curieosity:
         pl["search_query"] = query
         pl["passages"] = [{k: p.get(k) for k in ("name", "page", "why", "score")}
                           | {"text": p["text"]} for p in passages]
+
+        # 2b. Pick ─────────────────────────────────────────────────────────
+        # The tutor gets only the lines this message needs, chosen by number and copied
+        # word for word. The reviewer still checks against the whole passages (`material`).
+        tutor_material = material
+        if (material and len(material) >= PICK_MIN_CHARS and not pl.get("search_mode")
+                and not _skip("pick")):
+            tutor_material = self._pick(message, target, passages, pl) or material
+        picked = tutor_material is not material
 
         # 3. Write ─────────────────────────────────────────────────────────
         notes_only = bool(self.cfg.get("notes_only"))
@@ -401,15 +429,21 @@ class Curieosity:
                 "them: never call them something they provided, never cite a file or page. They "
                 "set WHICH TOPIC you may teach, and they are usually right, but they are a student's "
                 "notes: if a passage states something factually wrong, teach what is right and say "
-                "in one plain sentence that their notes have it differently. " + ("Where they stop short, do NOT fill it from your own knowledge: "
+                "in one plain sentence that their notes have it differently. "
+                + ("These are the lines of those passages that bear on this message, copied word for "
+                   "word; '…' marks where lines were left out. " if picked else "")
+                + ("Where they stop short, do NOT fill it from your own knowledge: "
                                  "teach what they cover and name the missing part in one line."
                                  if notes_only else
                                  "Where they stop short of what the topic needs, teach the concept "
                                  "from ordinary subject knowledge.")
-                + f'\n"""\n{material}\n"""')
+                + f'\n"""\n{tutor_material}\n"""')
         else:
             parts.append("STUDY MATERIAL: none — nothing in this student's notes matches what they "
                          "asked. Set \"covered\" false unless it is about this conversation itself.")
+        earlier = memory.as_block(rec)
+        if earlier:
+            parts.append(earlier)
         if target and target.lower() not in message.lower():
             parts.append(f"WHAT THIS MESSAGE IS ABOUT (resolved from the conversation): {target}")
         parts.append(f"THE STUDENT'S MESSAGE:\n{message}")
@@ -481,6 +515,31 @@ class Curieosity:
         if len(retrieve.content_words(message)) < 3 and last_user and last_user != message:
             q += " " + last_user
         return q.strip()
+
+    def _pick(self, message: str, target: str, passages: list, pl: dict) -> str:
+        """The passages cut down to the lines this message needs, or "" to use them whole.
+        The small model sees numbered lines and answers with numbers; the lines it names
+        are copied back word for word (retrieve.picked_material), so it can never put
+        words of its own into the notes."""
+        listing, lines = retrieve.numbered(passages)
+        if len(lines) < 4:
+            return ""
+        about = f"\nWHAT IT IS ABOUT: {target}" if target and target.lower() not in message.lower() else ""
+        obj = self.llm.json("pick", "small", [
+            {"role": "system", "content": _P("_CLI_PICK_SYSTEM")},
+            {"role": "user", "content": f"MESSAGE:\n{message[:800]}{about}\n\nNUMBERED LINES:\n{listing}"}],
+            max_tokens=300, temperature=0.0)
+        keep = retrieve.parse_numbers(obj, len(lines)) if obj is not None else []
+        pl["pick"] = {"lines": len(lines), "kept": keep}
+        if not keep:
+            # Unreadable, or "nothing here": a small model's empty answer is no reason to
+            # take the notes away from the tutor. It gets them whole, as before.
+            pl["pick"]["fallback"] = "no lines picked: the tutor got the passages whole"
+            return ""
+        out = retrieve.picked_material(passages, lines, keep)
+        pl["pick"]["chars"] = [sum(len(p["text"]) for p in passages), len(out)]
+        pl["picked_material"] = out
+        return out
 
     def _not_covered(self, about: str) -> str:
         names = [s["name"] for s in self.store.sources()][:4]

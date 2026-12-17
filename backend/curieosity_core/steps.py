@@ -14,7 +14,9 @@ never break a turn: emit() swallows anything this raises.
 
 What each step is:
   route     small model: is this a question, a quiz request, a web search…
+  recall    no model: older turns of this chat, when the last few don't cover the message
   find      no model: search the open notebook for passages
+  pick      small model: which numbered lines of those passages the message needs
   write     large model: the tutor's answer, from those passages
   check     small model: the reviewer checks the answer against your notes
   remember  small model: did you state a misconception? saved to your gaps
@@ -41,7 +43,8 @@ NAMES = {"router": "route", "tutor": "write", "review": "check", "memory": "reme
          "quiz": "quiz", "find": "find", "embed": "embed", "syllabus": "topics", "diagnose": "diagnose",
          "gap_match": "match gap", "flashcards": "cards", "explain": "teach", "plan_notes": "plan notes",
          "kickoff": "opening", "plan_merge": "subjects", "day_review": "review", "gap_same": "same gap?",
-         "revise": "fix", "notes_check": "check notes", "vision": "read picture"}
+         "revise": "fix", "notes_check": "check notes", "vision": "read picture",
+         "pick": "pick", "recall": "recall"}
 DOING = {"router": "deciding what you're asking", "tutor": "writing the answer",
          "review": "checking it against your notes", "memory": "looking for a misconception",
          "quiz": "writing questions", "embed": "embedding",
@@ -50,7 +53,8 @@ DOING = {"router": "deciding what you're asking", "tutor": "writing the answer",
          "explain": "writing the explanation", "plan_notes": "writing a step per topic",
          "kickoff": "writing the first lesson", "day_review": "grouping your mistakes",
          "gap_same": "checking it isn't a gap you already have", "revise": "fixing what the check found",
-         "notes_check": "reading your notes for mistakes", "vision": "reading a picture in your notes"}
+         "notes_check": "reading your notes for mistakes", "vision": "reading a picture in your notes",
+         "pick": "picking the lines of your notes it needs"}
 
 
 def _c(code, s):
