@@ -19,7 +19,7 @@ import time
 import prompts
 
 from .providers import NoModel
-from . import config, retrieve
+from . import config, retrieve, texmath
 
 
 def generate(curieosity, topic: str = "", n: int = 10) -> dict:
@@ -83,7 +83,7 @@ def save(nb, deck: dict, known: dict = None) -> str:
         mark = {True: "  ✓", False: "  ✗"}.get(known.get(i), "")
         md += [f"**{c['front']}**{mark}", "", c["back"], ""]
     with open(base + ".md", "w", encoding="utf-8") as fh:
-        fh.write("\n".join(md))
+        fh.write(texmath.render("\n".join(md)))     # (the .tsv below keeps LaTeX: Anki renders \\(…\\))
     with open(base + ".tsv", "w", encoding="utf-8") as fh:
         for c in deck["cards"]:
             fh.write(c["front"].replace("\t", " ") + "\t" + c["back"].replace("\t", " ") + "\n")

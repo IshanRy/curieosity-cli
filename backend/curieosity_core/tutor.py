@@ -141,9 +141,15 @@ def _int(v) -> int:
         return 0
 
 
+# This terminal can't typeset: the app turns stray LaTeX into characters, but the model writing
+# characters in the first place always reads best.
+_NO_LATEX = ("\nTHIS IS A TERMINAL. Do not write LaTeX: no \\[ \\], $…$, \\frac, \\text, \\times. Write "
+             "the plain characters (a = 15 N / 10 kg = 1.5 m/s², v = √(2gh), ½mv²).")
+
+
 def _style(notes_only: bool) -> str:
     """The rules every student-facing reply is written under (as the web app's _PROSE_STYLE)."""
-    return "\n\n".join([_P("_NOTATION"), _P("_READABILITY"),
+    return "\n\n".join([_P("_NOTATION") + _NO_LATEX, _P("_READABILITY"),
                         _P("_NOTES_ONLY_RULE" if notes_only else "_TEACH_ANYWAY"),
                         _P("_UNTRUSTED_SOURCE")])
 

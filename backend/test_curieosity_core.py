@@ -1306,6 +1306,49 @@ _ex = os.path.join(bio, "generated", "Explanations")
 _ef = os.listdir(_ex) if os.path.isdir(_ex) else []
 check("a fix session is saved in generated/Explanations", bool(_ef)
       and "# Re-learning" in open(os.path.join(_ex, _ef[0])).read())
+# ── LaTeX shown as readable characters ────────────────────────────────────
+from curieosity_core import texmath as _tm  # noqa: E402
+_R = _tm.render
+check("a display formula becomes plain characters (the example from real use)",
+      _R(r"so \[ a = \frac{15\ \text{N}}{10\ \text{kg}} = 1.5\ \text{m/s}^2, \] ok").split("\n")[1]
+      == "a = (15 N)/(10 kg) = 1.5 m/s²,")
+check("inline maths, powers, roots, greek, vectors",
+      _R(r"$E = \frac{1}{2}mv^2$") == "E = ½mv²" and _R(r"$$\Delta G = \Delta H - T\Delta S$$") == "ΔG = ΔH - TΔS"
+      and _R(r"\(x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}\)") == "x = (-b ± √(b² - 4ac))/(2a)"
+      and _R(r"$\vec{F} = m\vec{a}$") == "F⃗ = ma⃗" and _R(r"$\theta = 30^\circ$") == "θ = 30°"
+      and _R(r"\[ \Delta T = \frac{Q}{mc} \]") == "ΔT = Q/(mc)")
+check("chemistry and aligned equations",
+      _R(r"\[ \ce{2H2 + O2 -> 2H2O} \]") == "2H₂ + O₂ → 2H₂O"
+      and _R(r"\begin{align} x &= 2 + 3 \\ y &= x^2 \end{align}") == "x = 2 + 3\ny = x²")
+check("money, code, paths and plain prose are left alone",
+      _R("It costs $5 and $10, or $20.") == "It costs $5 and $10, or $20."
+      and _R(r"use `x^{2}` in C:\\Users\\me\\file_name.txt") == r"use `x^{2}` in C:\\Users\\me\\file_name.txt"
+      and _R("no maths here, my_var_name") == "no maths here, my_var_name")
+check("rendering twice changes nothing", all(_R(_R(x)) == _R(x) for x in (
+      r"\[ \frac{a}{b} \]", r"$x^{2}$", r"\begin{align} a &= b \end{align}", "$5 and $10")))
+_ans = (r"The acceleration is \[ a = \frac{F}{m} = \frac{15\ \text{N}}{10\ \text{kg}} = 1.5\ \text{m/s}^2, \] "
+        r"so $v = \sqrt{2as}$ and \(\Delta x = \frac{1}{2}at^2\). Cost: $5 and $10.")
+from curieosity_core import view as _vw  # noqa: E402
+import io as _io  # noqa: E402
+_want = _R(_ans)
+for _n in (1, 3, 7, 50):                                  # arriving a few characters at a time
+    _buf = _io.StringIO()
+    _pr = _vw._Printer(_buf)
+    for _k in range(0, len(_ans), _n):
+        _pr.feed(_ans[_k:_k + _n])
+    _pr.finish()
+    _lines = [ln.split("\r")[-1] for ln in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", _buf.getvalue()).split("\n")]
+    _flat = " ".join(" ".join(_lines).replace(_vw.GUTTER, "").split())
+    if " ".join(_want.split()) not in _flat or "\\frac" in _flat:
+        check(f"streamed answer with formulas, {_n} characters at a time, comes out converted", False)
+        break
+else:
+    check("a streamed answer with formulas comes out converted whatever size the pieces are", True)
+check("the cut never lands inside an unfinished formula",
+      _tm.safe_cut(r"so \[ a = \frac{1") == 3 and _tm.safe_cut(r"cost $5 and") == 5
+      and _tm.safe_cut("cost $ 5 and") == len("cost $ 5 and")
+      and _tm.safe_cut(r"so $v = \sqrt{2as}$") == len(r"so $v = \sqrt{2as}$")
+      and _tm.safe_cut(r"x = \frac{1}{2}") == len(r"x = \frac{1}{2}") and _tm.safe_cut(r"a \fra") == 2)
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))
