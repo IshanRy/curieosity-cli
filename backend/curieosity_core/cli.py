@@ -451,9 +451,18 @@ def _sync(c, nb):
 
 def _notebook(c, create=True):
     """The open notebook, synced and scoping every search. With none open, make one."""
-    for name, n in nbmod.prune(c.store):
-        print(dim(f"notebook {name}'s folder is gone, so Curieosity forgot it too: {n['passages']} passages, "
-                  f"{n['chats']} chats and {n['quizzes']} quizzes deleted (your gaps stay)"))
+    rec = nbmod.reconcile(c.store)
+    for old, new, old_path, new_path in rec["moved"]:
+        print(dim(f"notebook {old} is now {new}: its chats, quizzes and plan came with it"))
+        if c.cfg.get("notebook") == old_path:
+            c.cfg["notebook"] = new_path
+            config.save(c.cfg)
+    for nb_ in rec["missing"]:
+        h = c.store.history_counts(nb_["id"])
+        print(yellow(f"notebook {nb_['name']}'s folder is gone. ") + dim(
+            f"Its {h['chats']} chats, {h['quizzes']} quizzes" + (" and plan" if h["plan"] else "")
+            + " are kept: put the folder back (or rename it back) and they're there again. To delete them: "
+            + _hint(f'curieosity forget "{nb_["name"]}"', f'/forget {nb_["name"]}')))
     nb = nbmod.current(c.cfg, c.store)
     if nb is None:
         # None open (or its folder was moved): reopen the most recent one there is
@@ -494,6 +503,32 @@ def cmd_new(a):
     if existed:
         print(dim("That notebook already exists — opened it."))
     _announce_new(nb, reveal=not a.no_finder)
+
+
+def cmd_forget(a):
+    """Delete a notebook's history for good: only one whose folder is gone, and only on a yes."""
+    c = _curieosity(need_model=False)
+    gone = nbmod.missing(c.store)
+    want = " ".join(a.name).strip().lower()
+    hits = [nb for nb in gone if nb["name"].lower() == want] or [nb for nb in gone if nb["name"].lower().startswith(want)]
+    if not want or len(hits) != 1:
+        if not gone:
+            print("No notebook has lost its folder, so there's nothing to forget.")
+        else:
+            print("Notebooks whose folder is gone: " + ", ".join(nb["name"] for nb in gone))
+            print(dim("  " + _hint('curieosity forget "name"', "/forget name") + " deletes one's chats, quizzes and plan"))
+        return 1 if want else 0
+    nb = hits[0]
+    h = c.store.history_counts(nb["id"])
+    what = f"{h['chats']} chats, {h['quizzes']} quizzes" + (" and the plan" if h["plan"] else "")
+    if not a.yes:
+        k = _buttons(f"Delete {nb['name']}'s {what}? This can't be undone.",
+                     [("✗  No, keep them", ""), ("🗑  Yes, delete them", "your gaps stay")])
+        if k != 1:
+            print(dim("kept"))
+            return 0
+    n = c.store.forget_notebook(nb["id"])
+    print(f"Deleted {nb['name']}: {n['chats']} chats, {n['quizzes']} quizzes, {n['passages']} passages. Your gaps stay.")
 
 
 def cmd_notebooks(a):
@@ -992,6 +1027,7 @@ SLASH = [
     ("/open", "<notebook>", "switch to another notebook"),
     ("/create", "<name>", "make a new notebook and switch to it"),
     ("/folder", "", "where this notebook's files are"),
+    ("/forget", "<notebook>", "delete the history of a notebook whose folder is gone"),
     ("/new", "", "start a fresh conversation"),
     ("/steps", "", "show or hide the live steps"),
     ("/debug", "", "show every model call"),
@@ -1011,7 +1047,7 @@ _BARE = {"teach", "doctor", "trace", "history", "setup", "update", "help", "exit
 _SLASH_RUNS = {"/plan": "plan", "/diagnostic": "diagnostic", "/flashcards": "flashcards", "/fix": "fix",
                "/review": "review", "/next": "next", "/check": "check", "/add": "add",
                "/sources": "sources", "/search": "search", "/notebooks": "notebooks", "/open": "open",
-               "/create": "new", "/folder": "folder", "/trace": "trace", "/doctor": "doctor",
+               "/create": "new", "/folder": "folder", "/forget": "forget", "/trace": "trace", "/doctor": "doctor",
                "/setup": "setup"}
 _MENU_STYLE = {"bold": bold, "dim": dim, "accent": lambda x: look.fg("blue", x)}
 
@@ -2024,6 +2060,10 @@ def main(argv=None):
     s.set_defaults(fn=cmd_new)
 
     sub.add_parser("notebooks", help="list your notebooks").set_defaults(fn=cmd_notebooks)
+    s = sub.add_parser("forget", help="delete the history of a notebook whose folder is gone (asks first)")
+    s.add_argument("name", nargs="*")
+    s.add_argument("--yes", action="store_true", help="don't ask")
+    s.set_defaults(fn=cmd_forget)
 
     s = sub.add_parser("open", help="switch to another notebook")
     s.add_argument("name", nargs="+")

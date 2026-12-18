@@ -122,7 +122,7 @@ Curieosity reads the open notebook's folder before every command, and before eve
 
 With no notebook yet, the first command that needs one makes one for you, named after today's date. Folders you make by hand inside `~/Curieosity` count as notebooks too.
 
-Delete a notebook's folder and Curieosity forgets it too: its passages, chats, quizzes and plan are deleted from `~/.curieosity/curieosity.db` (and the file is compacted, so the text doesn't linger in it). Your gaps stay, since they're about you. A notebook on a drive that's simply unplugged is left alone.
+Rename or move a notebook's folder and its chats, quizzes and plan go with it (each folder carries a small hidden `.curieosity-notebook` file that says which notebook it is; older folders are recognised by their files). If a folder is simply gone, nothing is deleted: Curieosity says so once and keeps the history in case the folder comes back. `curieosity forget "name"` deletes it for good, after asking: its passages, chats, quizzes and plan are removed from `~/.curieosity/curieosity.db` (and the file is compacted, so the text doesn't linger in it). Your gaps stay, since they're about you.
 
 ## Pictures: scans, photos, diagrams
 

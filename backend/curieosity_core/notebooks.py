@@ -54,20 +54,95 @@ def create(store, name: str = "") -> dict:
     name = _safe_name(name) or default_name()
     path = os.path.join(root(), name)
     os.makedirs(os.path.join(path, config.GENERATED), exist_ok=True)
-    return store.add_notebook(name, path)
+    nb = store.add_notebook(name, path)
+    mark(store, nb)
+    return nb
 
 
-def prune(store) -> list:
-    """Notebooks whose folder was deleted: forget everything that came from them, so
-    deleting the folder really deletes your notes from Curieosity too. Only when the folder
-    is gone from a place that's still there: a notebook on an unplugged drive (its
-    parent folder missing too) is left alone. -> [(name, counts)]"""
-    gone = []
-    for nb in store.notebooks():
-        path = nb["path"]
-        if not os.path.isdir(path) and os.path.isdir(os.path.dirname(path)):
-            gone.append((nb["name"], store.forget_notebook(nb["id"])))
-    return gone
+MARKER = ".curieosity-notebook"     # in each notebook's folder: its id, so a rename is still it
+
+
+def _read_marker(path: str) -> str:
+    try:
+        with open(os.path.join(path, MARKER)) as f:
+            return f.read().strip()[:64]
+    except OSError:
+        return ""
+
+
+def mark(store, nb) -> None:
+    """Make sure the folder carries this notebook's id (and the database knows it)."""
+    if not os.path.isdir(nb["path"]):
+        return
+    uid = nb.get("uid") or _read_marker(nb["path"])
+    if not uid:
+        import uuid
+        uid = uuid.uuid4().hex
+    if _read_marker(nb["path"]) != uid:
+        try:
+            with open(os.path.join(nb["path"], MARKER), "w") as f:
+                f.write(uid + "\n")
+        except OSError:
+            return
+    if nb.get("uid") != uid:
+        store._x("UPDATE notebooks SET uid = ? WHERE id = ?", (uid, nb["id"]))
+        nb["uid"] = uid
+
+
+def _same_files(store, old, path) -> bool:
+    """Folders made before the marker: is `path` the old notebook's folder renamed? Most of
+    the files it had are there, under the same names and sizes."""
+    had = {f["rel_path"]: f["size"] for f in store.notebook_files(old["id"])}
+    if not had:
+        return False
+    now = _files(path)
+    same = sum(1 for rel, size in had.items() if rel in now and now[rel][1] == size)
+    return same >= max(1, (len(had) * 2 + 2) // 3)
+
+
+def reconcile(store) -> dict:
+    """Folders that moved, and folders that are gone. Never deletes anything.
+
+    A notebook whose folder vanished while another folder appeared with its marker (or,
+    for older folders, its files) was renamed or moved: its history moves with it. One
+    whose folder is simply gone is marked missing and kept, with all its chats, quizzes
+    and plan, until the student says to delete it (`curieosity forget`).
+    -> {"moved": [(old name, new name)], "missing": [notebook rows newly found missing]}"""
+    out = {"moved": [], "missing": []}
+    nbs = store.notebooks()
+    gone = [nb for nb in nbs if not os.path.isdir(nb["path"])]
+    if not gone:
+        return out
+    here = [nb for nb in nbs if os.path.isdir(nb["path"])]
+    if os.path.isdir(root()):            # folders made by hand (or renamed), not registered yet
+        known = {nb["path"] for nb in nbs}
+        for d in sorted(os.listdir(root())):
+            p = os.path.join(root(), d)
+            if os.path.isdir(p) and not d.startswith(".") and p not in known:
+                here.append(store.add_notebook(d, p))
+    for old in gone:
+        target = None
+        for new in here:
+            h = store.history_counts(new["id"])
+            if h["chats"] or h["quizzes"] or h["plan"]:
+                continue                     # a notebook with its own history is another notebook
+            marker = _read_marker(new["path"])
+            if (old.get("uid") and marker == old["uid"]) or (not marker and _same_files(store, old, new["path"])):
+                target = new
+                break
+        if target:
+            store.drop_empty_notebook(target["id"])
+            here = [x for x in here if x["id"] != target["id"]]
+            store.move_notebook(old["id"], os.path.basename(target["path"]), target["path"])
+            out["moved"].append((old["name"], os.path.basename(target["path"]), old["path"], target["path"]))
+        elif not old.get("missing_since"):
+            store._x("UPDATE notebooks SET missing_since = ? WHERE id = ?", (time.time(), old["id"]))
+            out["missing"].append(old)
+    return out
+
+
+def missing(store) -> list:
+    return [nb for nb in store.notebooks() if not os.path.isdir(nb["path"])]
 
 
 def forget_reads(store, nb) -> int:
@@ -90,7 +165,10 @@ def discover(store) -> list:
             p = os.path.join(root(), d)
             if os.path.isdir(p) and not d.startswith(".") and p not in known:
                 known[p] = store.add_notebook(d, p)
-    return [nb for nb in known.values() if os.path.isdir(nb["path"])]
+    out = [nb for nb in known.values() if os.path.isdir(nb["path"])]
+    for nb in out:
+        mark(store, nb)
+    return out
 
 
 def find(store, name: str):
@@ -191,6 +269,7 @@ def sync(curieosity, nb, on_event=None) -> list:
     -> [{kind: added|linked|updated|removed|failed|embedded, name, ...}]"""
     store = curieosity.store
     events = []
+    mark(store, nb)
 
     def emit(ev):
         if ev["kind"] not in ("reading", "progress"):      # live progress isn't a result

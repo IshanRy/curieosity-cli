@@ -1189,10 +1189,35 @@ tnb = _nbm.find(c.store, "Temp notes")
 _nbm.sync(c, tnb)
 had = c.store._all("SELECT COUNT(*) AS n FROM chunks WHERE text LIKE '%lemon-tree-42%'")[0]["n"]
 import shutil as _sh  # noqa: E402
+# Renamed: everything moves with it (the tester's "Science" -> "Science (Year 11)").
+_tid = tnb["id"]
+_sid = c.store.new_session()
+c.store._x("UPDATE sessions SET notebook_id = ? WHERE id = ?", (_tid, _sid))
+c.store._x("INSERT INTO quizzes(topic, items, notebook_id) VALUES ('t', '[]', ?)", (_tid,))
+renamed = gone_dir + " (Year 11)"
+os.rename(gone_dir, renamed)
+rec = _nbm.reconcile(c.store)
+check("a renamed notebook folder keeps its history: same notebook, new name",
+      rec["moved"] and rec["moved"][0][:2] == ("Temp notes", "Temp notes (Year 11)") and not rec["missing"]
+      and c.store.history_counts(_tid)["chats"] == 1 and c.store.history_counts(_tid)["quizzes"] == 1
+      and c.store.notebook(renamed)["id"] == _tid and len(c.store._all("SELECT 1 FROM notebooks WHERE path = ?", (renamed,))) == 1)
+# A folder from before the marker existed: recognised by its files.
+os.remove(os.path.join(renamed, _nbm.MARKER))
+c.store._x("UPDATE notebooks SET uid = NULL WHERE id = ?", (_tid,))
+os.rename(renamed, gone_dir)
+rec = _nbm.reconcile(c.store)
+check("a renamed folder with no marker is still recognised, by its files",
+      rec["moved"] and c.store.notebook(gone_dir)["id"] == _tid)
+# Gone for real: kept, never deleted without a yes.
 _sh.rmtree(gone_dir)
-gone = _nbm.prune(c.store)
-check("deleting a notebook's folder deletes its passages from curieosity.db too",
-      had and gone and gone[0][0] == "Temp notes"
+rec = _nbm.reconcile(c.store)
+check("a notebook whose folder is gone is kept, history and all, not deleted",
+      rec["missing"] and c.store.history_counts(_tid)["chats"] == 1
+      and c.store._all("SELECT COUNT(*) AS n FROM chunks WHERE text LIKE '%lemon-tree-42%'")[0]["n"] == had)
+check("…and it's only reported once", not _nbm.reconcile(c.store)["missing"])
+out = run("forget", "Temp notes", "--yes")
+check("deleting it is a separate, explicit command, and deletes its passages from curieosity.db",
+      "Deleted Temp notes" in out.stdout
       and c.store._all("SELECT COUNT(*) AS n FROM chunks WHERE text LIKE '%lemon-tree-42%'")[0]["n"] == 0
       and not c.store._all("SELECT 1 FROM notebooks WHERE name = 'Temp notes'"))
 with open(c.store.path, "rb") as f:

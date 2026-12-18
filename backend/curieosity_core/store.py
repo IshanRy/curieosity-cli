@@ -81,7 +81,9 @@ CREATE TABLE IF NOT EXISTS notebook_files (
 """
 
 # Columns added after the first release; an older curieosity.db gets them on open.
-_ADDED_COLUMNS = (("sessions", "notebook_id", "INTEGER"), ("quizzes", "notebook_id", "INTEGER"),
+_ADDED_COLUMNS = (("notebooks", "uid", "TEXT"),            # the id in the folder's marker: survives a rename
+                  ("notebooks", "missing_since", "REAL"),  # its folder vanished: kept until the student says delete
+                  ("sessions", "notebook_id", "INTEGER"), ("quizzes", "notebook_id", "INTEGER"),
                   ("quizzes", "file", "TEXT DEFAULT ''"), ("quizzes", "kind", "TEXT DEFAULT 'quiz'"),
                   # gaps: dedup by meaning, the notebook they came from, how they were
                   # reached (`why`), and the dates that drive their half-life
@@ -276,6 +278,25 @@ class Store:
         self._x("INSERT OR IGNORE INTO notebooks(name, path, created_at, opened_at) VALUES (?,?,?,?)",
                 (name, path, now, now))
         return self.notebook(path)
+
+    def move_notebook(self, nid, name, path):
+        """The same notebook, in a renamed or moved folder: everything keeps its id."""
+        self._x("UPDATE notebooks SET name = ?, path = ?, missing_since = NULL WHERE id = ?", (name, path, nid))
+
+    def drop_empty_notebook(self, nid):
+        """A row registered for a folder that turned out to be a renamed one: nothing of its own."""
+        self._x("DELETE FROM notebook_files WHERE notebook_id = ?", (nid,))
+        self._x("DELETE FROM sessions WHERE notebook_id = ?", (nid,))
+        self._x("DELETE FROM quizzes WHERE notebook_id = ?", (nid,))
+        self._x("DELETE FROM plans WHERE notebook_id = ?", (nid,))
+        self._x("DELETE FROM notebooks WHERE id = ?", (nid,))
+
+    def history_counts(self, nid) -> dict:
+        one = lambda q: self._all(q, (nid,))[0]["n"]          # noqa: E731
+        return {"chats": one("SELECT COUNT(*) AS n FROM sessions WHERE notebook_id = ?"),
+                "quizzes": one("SELECT COUNT(*) AS n FROM quizzes WHERE notebook_id = ?"),
+                "plan": one("SELECT COUNT(*) AS n FROM plans WHERE notebook_id = ?"),
+                "files": one("SELECT COUNT(*) AS n FROM notebook_files WHERE notebook_id = ?")}
 
     def touch_notebook(self, nid):
         self._x("UPDATE notebooks SET opened_at = ? WHERE id = ?", (time.time(), nid))
