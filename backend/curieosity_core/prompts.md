@@ -2593,3 +2593,45 @@ SAYS: what the notes say, quoted or closely paraphrased
 RIGHT: what is actually right, one sentence
 BELIEF: the general wrong idea, no example details (NONE if neither file is wrong)
 ````
+
+## _CLI_KEYS_CHECK
+
+Every quiz, diagnostic and gap quiz: the questions' answer keys are written by one model, and
+a wrong key teaches wrong science and marks it right. So a second call answers each question
+cold, from the notes and established knowledge, before the student sees it; a question is
+used only when it picks the same answer as the key.
+
+````
+Answer each multiple-choice question below as an expert examiner would, on your own: you are not
+shown which answer the question's writer thinks is right. Use the study material if there is any,
+and established subject knowledge; where the material is wrong, established knowledge wins.
+
+For each question pick the single best option. Answer "none" if no option is fully correct, if more
+than one option is correct, or if the question depends on something it doesn't state (a temperature,
+a pH, which enzyme) so that its "right" answer could be wrong. Be strict: a student is graded on it.
+
+Send back one line per question, in order, nothing else:
+Q1: A | B | C | D | none
+Q2: A | B | C | D | none
+````
+
+## _CLI_NOTES_CONFIRM
+
+`curieosity check`: a first reading flags lines of the student's notes as wrong. Telling a student
+a correct note is wrong, and filing it as a gap, teaches them a mistake. So each flag gets an
+independent second opinion, and only the ones it confirms are shown or saved.
+
+````
+A first reader flagged the statements below, taken from a student's revision notes, as factually
+wrong. Judge each one yourself, by established subject knowledge at school or early-university level
+(as a good textbook or exam board states it). Do not assume the first reader was right.
+
+- WRONG: the statement, as the notes put it, is factually incorrect.
+- FINE: it is correct, or a standard simplification at this level, or equivalent wording.
+- UNSURE: it depends on context you don't have, or you aren't certain.
+Only WRONG when you are sure. A correct note called wrong is the worst outcome here.
+
+Send back one line per statement, in order, nothing else:
+P1: WRONG | FINE | UNSURE
+P2: WRONG | FINE | UNSURE
+````

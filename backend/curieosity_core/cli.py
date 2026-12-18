@@ -1099,8 +1099,14 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
     if debug:
         _print_trace(c.llm.trace[start:])
     if not q["items"]:
-        _fail("The model didn't write any usable questions. Try again, or a larger model.")
+        _fail("None of the questions written passed the answer check, so none are shown. Try again."
+              if q.get("dropped") else "The model didn't write any usable questions. Try again, or a larger model.")
         return
+    if q.get("dropped"):
+        print(dim(f"  ({q['dropped']} question{'s' if q['dropped'] != 1 else ''} dropped: a second model didn't "
+                  "agree with the answer key)"))
+    if q.get("unchecked"):
+        print(yellow("  ! the answers couldn't be double-checked this time; a wrong answer here won't be saved as a gap"))
     qid = c.store.add_quiz(q["topic"], q["items"])
     if kind != "quiz":
         c.store.mark_quiz_kind(qid, kind)
@@ -1846,6 +1852,13 @@ def _check_notes(c, about=""):
     if saved:
         print(dim(f"saved: {config.GENERATED}/{os.path.basename(saved)}"))
     part = "" if r["checked"] >= r["total"] else f" ({r['checked']} of {r['total']} passages)"
+    if not r.get("confirmed", True) and r.get("unconfirmed"):
+        print(yellow("? ") + f"{r['unconfirmed']} possible mistake{'s' if r['unconfirmed'] != 1 else ''} found, "
+              "but no second model could double-check them, so none are shown or saved. Try again in a minute.")
+        return
+    if r.get("unconfirmed"):
+        print(dim(f"  ({r['unconfirmed']} more flagged by the first reading weren't confirmed by a second one, "
+                  "so they're left out)"))
     if not r["problems"]:
         print(green("✓ ") + f"Nothing wrong found in your notes{part}, and no two files disagree.")
         print(dim("  (a model read them: it can miss things, so it's a check, not a guarantee)"))

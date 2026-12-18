@@ -36,6 +36,7 @@ from curieosity_core.tutor import Curieosity, _might_assert  # noqa: E402
 
 FAILS = []
 KEY_DISAGREE = {"on": False}
+KEYS_MODE = {"mode": "agree"}       # the quiz key checker: agree | reject_first | down (unreadable)
 QUIZ_BUSY = {"on": False}           # the quiz writer's requests are rate limited
 BUSY, WAIT_S = {}, {}               # model -> 429s still to send, and the wait each asks for
 
@@ -106,6 +107,25 @@ def _reply(messages):
         if user.strip().lower() in ("thanks", "thank you"):
             return json.dumps({"can_answer": True, "answer": "Any time!", "skill": "documents"})
         return json.dumps({"can_answer": False, "skill": "documents", "target": "", "language": "English"})
+    if "Answer each multiple-choice question below as an expert examiner" in system:
+        CALLS.append("keys_check")
+        if KEYS_MODE["mode"] == "down":
+            return "I'd rather not."
+        out = []
+        for n, block in re.findall(r"^Q(\d+)\. (.*?)(?=^Q\d+\. |\Z)", user.split("STUDY MATERIAL")[0], re.M | re.S):
+            pick = "none"
+            for ln in block.splitlines():
+                m = re.match(r"^([A-D])\. (.*)$", ln)
+                if m and "high water potential to low" in m.group(2).lower():
+                    pick = m.group(1)
+            if KEYS_MODE["mode"] == "reject_first" and n == "1":
+                KEYS_MODE["mode"], pick = "agree", "none"
+            out.append(f"Q{n}: {pick}")
+        return "\n".join(out)
+    if "A first reader flagged the statements below" in system:
+        CALLS.append("notes_confirm")
+        return "\n".join(f"P{n}: " + ("WRONG" if "solute" in claim.lower() else "FINE")
+                         for n, claim in re.findall(r"^P(\d+)\. (.*)$", user, re.M))
     if "Answer this multiple-choice question as an expert examiner" in system:
         CALLS.append("key_check")
         if KEY_DISAGREE["on"]:
@@ -174,7 +194,10 @@ def _reply(messages):
     if "checking a student's own revision notes" in system:
         CALLS.append("notes_check")
         return ("KIND: wrong\nWHERE: osmosis.md\nSAYS: osmosis is the movement of solute\n"
-                "RIGHT: osmosis is the movement of water\nBELIEF: osmosis moves solute particles")
+                "RIGHT: osmosis is the movement of water\nBELIEF: osmosis moves solute particles\n\n"
+                # a correct line the first reading wrongly flags (the tester's real case)
+                "KIND: wrong\nWHERE: cells.md\nSAYS: a larger surface area to volume ratio means faster "
+                "diffusion\nRIGHT: a smaller ratio means faster diffusion\nBELIEF: bigger SA:V slows diffusion")
     if "You are an exam author" in system:
         CALLS.append("quiz")
         QUIZ_USERS.append(user)
@@ -1122,6 +1145,24 @@ res = _nc.check(c)
 check("notes: the notes check reports the mistake and files it as a gap from the notes",
       res["problems"] and res["problems"][0]["right"] == "osmosis is the movement of water"
       and any(g["origin"] == "notes" and "solute" in g["description"] for g in c.store.open_misconceptions(200)))
+check("notes: a correct line the first reading flags is not confirmed, so not shown or filed as a gap",
+      len(res["problems"]) == 1 and res["unconfirmed"] == 1 and "notes_confirm" in CALLS
+      and not any("SA:V" in g["description"] for g in c.store.open_misconceptions(200)))
+KEYS_MODE["mode"] = "reject_first"
+QUIZ_USERS.clear()
+qk = _qz.generate(c, "osmosis", 2)
+KEYS_MODE["mode"] = "agree"
+check("quiz: a question whose key a second model doesn't agree with is dropped, and another written",
+      qk["dropped"] >= 1 and len(qk["items"]) == 2 and len(QUIZ_USERS) >= 2
+      and all(it["options"][it["correct_index"]] == it["answer"] for it in qk["items"]))
+KEYS_MODE["mode"] = "down"
+qu = _qz.generate(c, "osmosis", 1)
+KEYS_MODE["mode"] = "agree"
+_qid = c.store.add_quiz("osmosis", qu["items"])
+_it = qu["items"][0]
+_m = _qz.mark(c, _qid, _it, (_it["correct_index"] + 1) % 4)
+check("quiz: when no model could check the keys, a wrong answer is marked but never filed as a gap",
+      qu["unchecked"] and _it.get("unchecked") and not _m["correct"] and _m["gap"] is None)
 q1 = _qz.generate(c, "osmosis", 2)
 c.store.add_quiz("osmosis", q1["items"])
 QUIZ_USERS.clear()

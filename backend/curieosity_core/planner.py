@@ -201,6 +201,11 @@ def diagnostic(curieosity, nb, per_topic: int = 1, max_topics: int = 10) -> dict
             max_tokens=700 + 350 * n, temperature=0.5)
         built = _build_quiz_items(_parse_quiz_questions(raw) if raw else [], "medium", n)
         for k, it in enumerate(built):
+            it["_order"] = k
+        from . import verify
+        built, _bad, _ok = verify.keys(curieosity, built, material)
+        for it in built:
+            k = it.pop("_order")
             # The model's own label first; failing that, the order we asked for.
             it["topic"] = (_match(it.get("description") or "", group)
                            or _match(it["question"], group) or group[min(k // per_topic, len(group) - 1)])

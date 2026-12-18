@@ -56,9 +56,14 @@ def check(curieosity, about: str = "") -> dict:
         for p in got:
             if isinstance(p, dict) and str(p.get("says") or "").strip() and str(p.get("right") or "").strip():
                 problems.append({k: str(p.get(k) or "").strip() for k in ("kind", "where", "says", "right", "belief")})
+    # A second, independent reading of every flag: telling a student a correct note is
+    # wrong (and filing it as a gap) teaches them a mistake. Only confirmed ones stay.
+    from . import verify
+    problems, rejected, confirmed_ok = verify.notes_problems(curieosity, problems)
     gaps = []
     for p in problems:
         belief = p["belief"] or (p["says"] if p["kind"] == "wrong" else "")
         if belief:
             gaps.append(curieosity.record_gap(belief, p["right"], "notes", topic=about))
-    return {"problems": problems, "checked": checked, "total": total, "gaps": gaps}
+    return {"problems": problems, "checked": checked, "total": total, "gaps": gaps,
+            "unconfirmed": len(rejected), "confirmed": confirmed_ok}

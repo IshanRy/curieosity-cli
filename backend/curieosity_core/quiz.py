@@ -18,7 +18,7 @@ import random
 
 import prompts
 
-from . import retrieve
+from . import retrieve, verify
 from .grading import _same_gap
 from .quiz_items import _build_quiz_items, _parse_quiz_questions
 
@@ -92,7 +92,8 @@ def generate(curieosity, topic: str, n: int = 5, difficulty: str = "medium", fro
         focus += ("\n\nALREADY ASKED in earlier quizzes. Write DIFFERENT questions: a different idea, "
                   "situation, numbers or angle, not these reworded:\n" + "\n".join(f"- {q}" for q in before))
     items: list = []
-    for _ in range(3):                         # top up if the model returns too few usable ones
+    dropped, unchecked = 0, False
+    for _ in range(3):                         # top up if too few usable ones (or too few survive the check)
         want = n - len(items)
         if want <= 0:
             break
@@ -105,7 +106,13 @@ def generate(curieosity, topic: str, n: int = 5, difficulty: str = "medium", fro
             max_tokens=700 + 350 * want, temperature=0.6)
         fresh = _build_quiz_items(_parse_quiz_questions(raw) if raw else [], difficulty, want)
         seen = {i["question"].casefold() for i in items}
-        items += [q for q in fresh if q["question"].casefold() not in seen]
+        fresh = [q for q in fresh if q["question"].casefold() not in seen]
+        # A second model answers each one cold; a question whose key it doesn't agree with
+        # is never shown (it would teach the wrong answer and mark it right).
+        fresh, bad, ok = verify.keys(curieosity, fresh, material)
+        dropped += len(bad)
+        unchecked = unchecked or not ok
+        items += fresh
     for i, it in enumerate(items):
         it["id"] = i + 1
         it["topic"] = topic or it.get("description", "")   # what the study plan counts it under
@@ -113,7 +120,7 @@ def generate(curieosity, topic: str, n: int = 5, difficulty: str = "medium", fro
         opts = it["options"][:]
         random.shuffle(opts)
         it["options"], it["correct_index"] = opts, opts.index(it["answer"])
-    return {"items": items[:n], "passages": passages, "topic": query}
+    return {"items": items[:n], "passages": passages, "topic": query, "dropped": dropped, "unchecked": unchecked}
 
 
 def _from_gaps(curieosity, n, difficulty) -> dict:
@@ -155,6 +162,10 @@ def _from_gaps(curieosity, n, difficulty) -> dict:
         max_tokens=700 + 350 * len(gaps), temperature=0.5)
     items = _build_quiz_items(_parse_quiz_questions(raw) if raw else [], difficulty, len(gaps))
     for i, it in enumerate(items):
+        it["_order"] = i
+    items, bad, ok = verify.keys(curieosity, items, retrieve.as_material(passages)[:5000] if passages else "")
+    for it in items:
+        i = it.pop("_order")
         tag = str(it.get("description") or "").strip().upper().lstrip("G")
         g = gaps[int(tag) - 1] if tag.isdigit() and 0 < int(tag) <= len(gaps) else gaps[min(i, len(gaps) - 1)]
         it["id"], it["gap_id"] = i + 1, g["id"]
@@ -162,7 +173,9 @@ def _from_gaps(curieosity, n, difficulty) -> dict:
         opts = it["options"][:]
         random.shuffle(opts)
         it["options"], it["correct_index"] = opts, opts.index(it["answer"])
-    return {"items": items, "passages": passages, "topic": "your gaps"}
+    for k, it in enumerate(items):
+        it["id"] = k + 1
+    return {"items": items, "passages": passages, "topic": "your gaps", "dropped": len(bad), "unchecked": not ok}
 
 
 def mark(curieosity, quiz_id: int, item: dict, chosen_index: int) -> dict:
@@ -189,6 +202,10 @@ def mark(curieosity, quiz_id: int, item: dict, chosen_index: int) -> dict:
         return out
     if correct:
         out["closed"] = gaps.credit_matching(curieosity, about)
+    elif item.get("unchecked"):
+        # Its answer key couldn't be double-checked: say what the key says, but don't file
+        # a gap on its word (it may be the key that's wrong, not the student).
+        out["why"] = ""
     else:
         d = gaps.diagnose(curieosity, item, chosen)
         out["why"] = d["why"]
