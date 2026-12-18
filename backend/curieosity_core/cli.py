@@ -382,6 +382,17 @@ def cmd_doctor(a):
         count(prompts.get(n)) for n in ("_NOTATION", "_READABILITY", "_TEACH_ANYWAY", "_UNTRUSTED_SOURCE"))
     print(bold("Prompts") + f" tutor system prompt ≈ {tutor:,} tokens ({tok}); "
           f"with notes and history a turn is ≈ {tutor + 4500:,}.")
+    from . import providers as _pv
+    llm_ = LLM(cfg)
+    small = sorted({(n, m, cap) for (n, m), cap in llm_._cap.items() if cap and cap <= _pv.SMALL_ALLOWANCE})
+    if small:
+        compact = count(prompts.get("_CONVERSATION_SYSTEM_PROMPT_COMPACT")) + sum(
+            count(prompts.get(n)) for n in ("_NOTATION", "_TEACH_ANYWAY"))
+        per = small[0][2]
+        print(dim(f"        {small[0][0]} allows {per:,} tokens a minute per model, answer room included, so there "
+                  f"the tutor sends its compact prompt (≈ {compact:,}) and keeps at least "
+                  f"{_pv.NOTES_FLOOR:,} characters of notes. Asking quickly still means short waits;"
+                  " a backup provider (curieosity setup) takes over then."))
     for p in cfg.get("providers") or []:
         if p.get("kind") == "ollama" and int(p.get("num_ctx") or 0) < tutor + 6000:
             print(red(f"  {p['name']}: num_ctx {p.get('num_ctx')} is too small — the start of the "

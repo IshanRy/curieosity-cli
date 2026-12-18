@@ -720,6 +720,38 @@ out1 = two.text("router", "small", [{"role": "user", "content": "hi"}], max_toke
 out2 = two.text("router", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
 check("a model at its daily limit hands over to the provider's other model", bool(out1) and bool(out2)
       and two.trace[0]["model"] == "capped" and two.trace[1]["model"] == "m2")
+# Groq's free tier, as the tester measured it: the full tutor prompt alone ate the allowance and the
+# notes were cut to 0-211 characters. Now: the compact prompt, then less answer room, notes kept.
+import prompts as _prm  # noqa: E402
+g8 = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",
+                                        small="m8k", large="m8k")]})
+g8._cap[("lmstudio", "m8k")] = 8000
+_notes = "\n\n".join(f"passage {i}: osmosis is the movement of water across a partially permeable membrane "
+                      "from high to low water potential. " * 3 for i in range(14))
+_msgs = [{"role": "system", "content": _prm.get("_CONVERSATION_SYSTEM_PROMPT") + "\n\n" + _prm.get("_READABILITY")}]
+for i in range(4):
+    _msgs += [{"role": "user", "content": f"earlier question {i} " * 40},
+              {"role": "assistant", "content": f"earlier answer {i} " * 120}]
+_msgs.append({"role": "user", "content": f'STUDY MATERIAL\n"""\n{_notes}\n"""\n\nTHE STUDENT\'S MESSAGE:\nwhy does water move?'})
+g8.text("tutor", "large", _msgs, max_tokens=1600, compact=_prm.get("_CONVERSATION_SYSTEM_PROMPT_COMPACT"))
+_sent = BODIES[-1]
+_body = _sent["messages"][-1]["content"]
+_kept = _body[_body.find('"""') + 3:_body.rfind('"""')]
+check("small allowance: the compact tutor prompt is sent instead of the full one",
+      _sent["messages"][0]["content"] == _prm.get("_CONVERSATION_SYSTEM_PROMPT_COMPACT") and g8.trace[-1].get("compact"))
+check("small allowance: the notes keep at least the floor (they were cut to almost nothing before)",
+      len(_kept) >= prov.NOTES_FLOOR and _body.endswith("why does water move?"))
+check("small allowance: the whole request fits the 8,000 a minute, answer room included",
+      prov._count(_sent["messages"]) + _sent["max_tokens"] <= 8000)
+big = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",
+                                         small="m8k", large="m8k")]})
+big._cap[("lmstudio", "m8k")] = 250000
+big.text("tutor", "large", _msgs, max_tokens=1600, compact="COMPACT")
+check("a big allowance keeps the full prompt and everything else",
+      BODIES[-1]["messages"][0]["content"] != "COMPACT" and len(BODIES[-1]["messages"]) == len(_msgs))
+check("Groq's free-tier allowance is known before the first request",
+      LLM({"providers": [config.provider("groq", key="x")]})._cap.get(("groq", "openai/gpt-oss-120b")) == 8000)
+
 BUSY.update({"busy1": 1, "busy2": 1})
 WAIT_S.update({"busy1": 15, "busy2": 12})
 both = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",

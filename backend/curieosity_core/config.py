@@ -113,6 +113,7 @@ PRESETS = {
         # A third model for when the other two hit their limits: every Groq model has its own
         # (on the free tier, 100 requests a day and 8,000 tokens a minute each).
         "spare": ["qwen/qwen3.8-27b"],
+        "tpm": 8000,        # the free tier's tokens a minute per model (headers correct it on a paid key)
     },
     "gemini": {
         "kind": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",

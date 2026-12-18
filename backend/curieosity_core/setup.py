@@ -23,7 +23,7 @@ from .providers import LLM
 
 # (preset, label, what it is, where to get a key)
 CLOUD = [
-    ("groq", "Groq", "free, very fast · recommended", "https://console.groq.com/keys"),
+    ("groq", "Groq", "free, very fast · tight limits (8,000 tokens a minute): add a backup", "https://console.groq.com/keys"),
     ("gemini", "Gemini (Google)", "free tier, reads pictures well", "https://aistudio.google.com/apikey"),
     ("openai", "OpenAI", "paid", "https://platform.openai.com/api-keys"),
     ("openrouter", "OpenRouter", "one key for many models, some free", "https://openrouter.ai/keys"),

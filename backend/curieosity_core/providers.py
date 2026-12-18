@@ -163,12 +163,19 @@ class LLM:
         self._scale: dict = {}          # (provider, model) -> its token count / ours, seen in a 413
         self._out_cap: dict = {}        # (provider, model) -> most output room one request may ask for
         self.on_event = None            # callback for live events (the CLI's step view)
+        for p in self.chain:            # allowances known in advance (Groq's free tier: 8,000/min)
+            tpm = p.get("tpm") or config.PRESETS.get(p.get("name"), {}).get("tpm")
+            if tpm:
+                for m in self._models(p, "small") + self._models(p, "large"):
+                    self._cap.setdefault((p.get("name", "?"), m), int(tpm))
 
     # ── chat ────────────────────────────────────────────────────────────────
     def text(self, agent: str, tier: str, messages: list, *, max_tokens: int = 900,
-             temperature: float = 0.2, stream=None) -> str:
+             temperature: float = 0.2, stream=None, compact: str = "") -> str:
+        """`compact`: a shorter system prompt to send instead where the model's per-minute
+        allowance is small, so the notes, not the instructions, get the room."""
         return self._call(agent, tier, messages, json_mode=False,
-                          max_tokens=max_tokens, temperature=temperature, stream=stream)
+                          max_tokens=max_tokens, temperature=temperature, stream=stream, compact=compact)
 
     def json(self, agent: str, tier: str, messages: list, *, max_tokens: int = 900,
              temperature: float = 0.2, stream=None) -> Optional[dict]:
@@ -207,7 +214,7 @@ class LLM:
         return got
 
     def _call(self, agent, tier, messages, *, json_mode, max_tokens, temperature, stream=None,
-              _only=None) -> str:
+              _only=None, compact: str = "") -> str:
         if not self.chain:
             raise NoModel("No model is set up. Run `curieosity setup` first.")
         errors = []
@@ -239,8 +246,13 @@ class LLM:
             # instead of a 413 first.
             sent = messages
             cap = self._cap.get((name, model))
+            if compact and cap and cap <= SMALL_ALLOWANCE and messages and messages[0].get("role") == "system":
+                # A small allowance: the long instructions would leave no room for the notes.
+                sent = [dict(messages[0], content=compact)] + list(messages[1:])
+                rec["compact"] = True
             if cap:
-                sent = self._fit(agent, name, sent, model, room, cap, rec)
+                sent, room = self._fit(agent, name, sent, model, room, cap, rec)
+                rec["max_tokens"] = room
             self.emit(kind="start", agent=agent, provider=name, model=model, in_tokens=rec["in_tokens"])
             out = usage = None
             trims = 0
@@ -261,7 +273,7 @@ class LLM:
                     if e.never_fits and e.limit and trims < MAX_TRIMS:
                         trims += 1
                         self._cap[(name, model)] = e.limit
-                        smaller = self._fit(agent, name, sent, model, room, e.limit, rec, asked=e.asked)
+                        smaller, room = self._fit(agent, name, sent, model, room, e.limit, rec, asked=e.asked)
                         if smaller is not sent:
                             sent = smaller
                             continue
@@ -308,7 +320,7 @@ class LLM:
                     again = sent
                     cap = self._cap.get((name, model))
                     if cap:                          # twice the room may not fit the allowance
-                        again = self._fit(agent, name, sent, model, room * 2, cap, {})
+                        again, _r = self._fit(agent, name, sent, model, room * 2, cap, {})
                     out2, usage2 = self._once(p, model, again, json_mode, room * 2, temperature,
                                               self._streamer(stream))
                     rec["first_try"] = {"output": out, "finish": "length", "max_tokens": room}
@@ -344,16 +356,20 @@ class LLM:
                 self._down.pop((name, model), None)
                 try:
                     return self._call(agent, tier, messages, json_mode=json_mode, max_tokens=max_tokens,
-                                      temperature=temperature, stream=stream, _only=(name, model))
+                                      temperature=temperature, stream=stream, _only=(name, model),
+                                      compact=compact)
                 except NoModel as again:
                     errors.append(str(again).replace("Every model failed — ", ""))
         raise NoModel("Every model failed — " + "; ".join(errors[-4:]))
 
     def _fit(self, agent, provider, messages, model, room, limit, rec, asked=0):
-        """`messages` cut down so that they plus `room` fit in `limit` tokens; the same
-        list if they already fit or cannot be cut (pictures, or the system prompt alone
-        is too big). `asked`, when the provider said how big the request was, corrects
-        our count to its own."""
+        """-> (messages, room) that fit in `limit` tokens between them.
+
+        The order things give way in: older chat first, then the room kept for the answer
+        (down to MIN_ROOM), then the notes, but never below NOTES_FLOOR characters. Only if
+        nothing else works are the notes cut further (the old behaviour, and what used to
+        happen first: a turn on Groq's free tier was sent with 0-211 characters of notes).
+        `asked`, when the provider said how big the request was, corrects our count."""
         margin = max(200, limit // 20)
         have = _count(messages)
         theirs = (asked - room) if asked > room else 0       # the provider's count of the input
@@ -362,21 +378,30 @@ class LLM:
             self._scale[(provider, model)] = scale           # how it counts, for next time
         else:
             scale = self._scale.get((provider, model)) or (_tok.ratio(model) if _tok is not None else 1.0)
-        target = int((limit - margin - room) / max(scale, 0.1))
-        if have <= target and not asked:
-            return messages
-        if asked:                                             # it said no: shrink for real
-            target = min(target, int(have * 0.85))
-        smaller = _shrink(messages, target)
+        def target_for(r):
+            t = int((limit - margin - r) / max(scale, 0.1))
+            return min(t, int(have * 0.85)) if asked else t   # it said no: shrink for real
+        if have <= target_for(room) and not asked:
+            return messages, room
+        rooms = [room] + [r for r in (int(room * 0.75), MIN_ROOM) if r < room]
+        smaller = None
+        for r in rooms:
+            smaller = _shrink(messages, target_for(r), floor=NOTES_FLOOR)
+            if smaller is not None:
+                room = r
+                break
         if smaller is None:
-            return messages
+            room = rooms[-1]
+            smaller = _shrink(messages, target_for(room))
+        if smaller is None:
+            return messages, room
         cut = have - _count(smaller)
         rec.update(trimmed={"from": have, "to": have - cut, "limit": limit},
                    in_tokens=have - cut, messages=_no_pixels(smaller))
         self.emit(kind="retry" if asked else "trim", agent=agent, provider=provider,
                   reason=f"too big for {model}'s {limit:,} tokens/min — trimmed older chat "
                          f"and notes by ~{cut:,} tokens")
-        return smaller
+        return smaller, room
 
     def _models(self, p, tier) -> list:
         """The models of one provider to try for `tier`, in order: the tier's own, then the
@@ -786,6 +811,14 @@ class _Skip(Exception):
         self.never_fits = never_fits  # the request is bigger than the whole allowance
 
 
+# A model whose whole per-minute allowance is this small (Groq's free tier: 8,000) gets the
+# compact system prompt, when the caller has one.
+SMALL_ALLOWANCE = 16000
+# What a request gives way before its notes do: the answer room down to this, and the notes
+# never below this many characters (about 600 tokens: a few passages).
+MIN_ROOM = 1400
+NOTES_FLOOR = 2400
+
 # Rate limits: wait out anything up to MAX_RATE_WAIT seconds (with a visible
 # countdown), at most MAX_RATE_RETRIES times per call; longer waits fail the call.
 MAX_RATE_WAIT = 60
@@ -898,13 +931,14 @@ def _too_large(resp) -> "_Skip":
 _TRIMMED = "\n[… cut here to fit the model's limit …]\n"
 
 
-def _shrink(messages: list, target: int):
+def _shrink(messages: list, target: int, floor: int = 0):
     """`messages` made to count at most `target` tokens, or None if they can't be.
 
     What goes, in order: the oldest earlier turns (never the system prompt or the
     message being answered), then the longest remaining text, cut from inside a
     triple-quoted block when it has one (the study material) so that what comes
-    after it, the student's own message, survives whole."""
+    after it, the student's own message, survives whole. `floor`: the notes are never cut
+    below this many characters (None instead: the caller gives way somewhere else)."""
     if any(isinstance(m.get("content"), list) for m in messages):
         return None                                     # pictures: leave those alone
     msgs = [dict(m) for m in messages]
@@ -928,6 +962,12 @@ def _shrink(messages: list, target: int):
         text = str(msgs[i].get("content") or "")
         cpt = _tok.chars_per_token(text) if _tok is not None else 4.0
         cut = int((over + 40) * cpt * 1.1)
+        a, b = text.find('"""'), text.rfind('"""')
+        if floor and 0 <= a < b and (b - a - 3) - cut < floor:
+            if len(cands) > 1:                          # an earlier turn goes before the notes do
+                del msgs[cands[0]]
+                continue
+            return None
         if len(text) - cut < 600:
             if len(cands) > 1:                          # drop the oldest earlier turn whole instead
                 del msgs[cands[0]]

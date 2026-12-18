@@ -546,10 +546,15 @@ class Curieosity:
             extras.append(_P("_CLI_HOMEWORK"))
         pl["addenda"] = ([SKILL_ADDENDA[skill]] if skill in SKILL_ADDENDA else []) + (
             ["_CLI_HOMEWORK"] if homework else [])
-        system = (_P("_CONVERSATION_SYSTEM_PROMPT") + "\n\n" + _style(notes_only)
-                  + ("\n\n" + _P("_GAPS_ADDENDUM") if state else "")
-                  + "".join("\n\n" + x for x in extras)
-                  + "\n\n" + _language_line(language))
+        tail = (("\n\n" + _P("_GAPS_ADDENDUM") if state else "")
+                + "".join("\n\n" + x for x in extras)
+                + "\n\n" + _language_line(language))
+        system = _P("_CONVERSATION_SYSTEM_PROMPT") + "\n\n" + _style(notes_only) + tail
+        # The same rules in a third of the space, for a model whose per-minute allowance is
+        # small (Groq's free tier): there the full prompt left almost no room for the notes.
+        compact = (_P("_CONVERSATION_SYSTEM_PROMPT_COMPACT") + "\n\n" + _P("_NOTATION") + _NO_LATEX
+                   + "\n\n" + _P("_NOTES_ONLY_RULE" if notes_only else "_TEACH_ANYWAY") + tail)
+        self._compact = compact
         parts = []
         if state:
             parts.append(state)
@@ -584,7 +589,8 @@ class Curieosity:
         tutor_msgs = [{"role": "system", "content": system}, *turns,
                       {"role": "user", "content": "\n\n".join(parts)}]
         live = AnswerStream(self.on_answer) if self.on_answer else None
-        raw = self.llm.text("tutor", "large", tutor_msgs, max_tokens=1600, temperature=0.4, stream=live)
+        raw = self.llm.text("tutor", "large", tutor_msgs, max_tokens=1600, temperature=0.4, stream=live,
+                            compact=compact)
         obj = tutor_reply(raw)
         pl["tutor_parsed"] = obj["labelled"]
         answer = str(obj.get("answer") or "").strip()
@@ -712,7 +718,7 @@ class Curieosity:
         raw = self.llm.text("revise", "large", tutor_msgs + [
             {"role": "assistant", "content": first},
             {"role": "user", "content": _P("_CLI_REVISE").replace("{problems}", problems[:3000])}],
-            max_tokens=1600, temperature=0.2)
+            max_tokens=1600, temperature=0.2, compact=getattr(self, "_compact", ""))
         if not raw or (self.llm.trace and self.llm.trace[-1].get("finish") == "length"):
             return ""
         return str(tutor_reply(raw).get("answer") or "").strip()
