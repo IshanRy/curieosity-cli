@@ -71,11 +71,16 @@ def syllabus(curieosity, nb, limit: int = 14, fresh: bool = False) -> list:
             return hit
     step = max(1, len(rows) // 30)                      # evenly through every file, not the first 30
     text = "\n\n".join(r["text"][:700] for r in rows[::step][:30])
-    v = curieosity.llm.json("syllabus", "small", [
+    got = curieosity.llm.blocks("syllabus", "small", [
         {"role": "system", "content": prompts.get("_SYLLABUS_SYSTEM").format(limit=limit)},
         {"role": "user", "content": f'Excerpts from their material:\n"""\n{text[:9000]}\n"""'}],
-        max_tokens=60 * limit + 200, temperature=0.2)
-    raw = v.get("topics") if isinstance(v, dict) and isinstance(v.get("topics"), list) else []
+        ["TOPIC", "TOPICS"], "TOPIC", max_tokens=60 * limit + 200, temperature=0.2)
+    raw = []
+    for b in got:
+        if isinstance(b.get("topics"), list):                     # JSON from a model that wrote it anyway
+            raw += b["topics"]
+        elif b.get("topic"):
+            raw.append(b["topic"])
     out, seen = [], []
     for t in raw:
         label = " ".join(str(t or "").split()).strip('"-• ')[:90]
@@ -183,12 +188,12 @@ def diagnostic(curieosity, nb, per_topic: int = 1, max_topics: int = 10) -> dict
         material = retrieve.as_material(passages)
         n = len(group) * per_topic
         listing = "\n".join(f"{k + 1}. {t}" for k, t in enumerate(group))
-        raw = curieosity.llm.json("quiz", "large", [
+        raw = curieosity.llm.text("quiz", "large", [
             {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT")},
             {"role": "user", "content":
                 f"This is a diagnostic: write {n} multiple-choice questions at medium difficulty, "
                 f"exactly {per_topic} on EACH of these topics, in this order, and set each question's "
-                f"description to its topic exactly as written here:\n{listing}"
+                f"TESTS line to its topic exactly as written here:\n{listing}"
                 f'\n\nMATERIAL:\n"""\n{material[:12000]}\n"""'}],
             max_tokens=700 + 350 * n, temperature=0.5)
         built = _build_quiz_items(_parse_quiz_questions(raw) if raw else [], "medium", n)

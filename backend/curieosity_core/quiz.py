@@ -96,7 +96,7 @@ def generate(curieosity, topic: str, n: int = 5, difficulty: str = "medium", fro
         want = n - len(items)
         if want <= 0:
             break
-        raw = curieosity.llm.json("quiz", "large", [
+        raw = curieosity.llm.text("quiz", "large", [
             {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT")},
             {"role": "user", "content":
                 f"Write {want} multiple-choice questions at {difficulty} difficulty on: {query}."
@@ -141,14 +141,14 @@ def _from_gaps(curieosity, n, difficulty) -> dict:
                 passages.append(p)
     listing = "\n".join(f"G{i + 1}. wrong idea: {g['description']}\n    right idea: "
                          f"{g['correction'] or '(work it out from standard knowledge)'}" for i, g in enumerate(gaps))
-    raw = curieosity.llm.json("quiz", "large", [
+    raw = curieosity.llm.text("quiz", "large", [
         {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT")},
         {"role": "user", "content":
             f"Write {len(gaps)} multiple-choice questions at {difficulty} difficulty, ONE PER GAP below, in "
             "order. Each question tests whether the student still holds that wrong idea: the right idea is "
             "the correct answer, the wrong idea is one of the distractors (worded naturally, never labelled). "
             "The RIGHT IDEA is authoritative: if the material disagrees with it, the material is the "
-            "student's own mistaken notes, so don't follow it. Set each question's \"description\" to its "
+            "student's own mistaken notes, so don't follow it. Put each question's tag on its TESTS line: its "
             "gap's label, G1, G2…\n\nGAPS:\n" + listing
             + (f'\n\nMATERIAL (background only):\n"""\n{retrieve.as_material(passages)[:8000]}\n"""'
                if passages else "")}],

@@ -10,8 +10,20 @@ from .jsonfix import _coerce_json
 
 
 def _parse_quiz_questions(raw):
-    """Tolerant parse of the model's output into its questions list."""
-    obj = _coerce_json(raw)
+    """Tolerant parse of the model's output into its questions list: QUESTION / A–D / CORRECT /
+    EXPLANATION / TESTS blocks (see fields.py), or JSON from a model that writes it anyway."""
+    if isinstance(raw, str) and not raw.lstrip().startswith(("{", "[", "```json")):
+        from .fields import blocks
+        out = []
+        for b in blocks(raw, ["QUESTION", "A", "B", "C", "D", "CORRECT", "EXPLANATION", "TESTS"], "QUESTION"):
+            opts = [b.get(k, "") for k in "abcd" if b.get(k)]
+            letter = str(b.get("correct") or "").strip().strip("().").upper()[:1]
+            if not b.get("question") or len(opts) < 2 or letter not in "ABCD"[:len(opts)] or not letter:
+                continue
+            out.append({"question": b["question"], "options": opts, "correct_index": "ABCD".index(letter),
+                        "explanation": b.get("explanation", ""), "description": b.get("tests", "")})
+        return out
+    obj = raw if isinstance(raw, dict) else _coerce_json(raw)
     if not obj:
         return []
     for key in ("questions", "items", "quiz", "mcqs", "cards", "data"):

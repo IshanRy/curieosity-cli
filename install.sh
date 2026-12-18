@@ -81,7 +81,7 @@ echo
 bold "Curieosity is installed."
 [ "$EMBED" = 1 ] || dim "Search by meaning is off. Try later: uv tool install --force \"curieosity-cli[embed] @ $SRC\""
 if ! command -v curieosity >/dev/null 2>&1; then
-  dim "Open a new terminal window first, so it can find the \`curieosity\` command."
+  dim "Open a new terminal window first, so it can find the \`curieosity\` (or \`cu2\`) command."
 fi
 cat <<'NEXT'
 

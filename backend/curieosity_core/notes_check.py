@@ -49,11 +49,11 @@ def check(curieosity, about: str = "") -> dict:
     checked = sum(len(b) for b in batches)
     problems = []
     for b in batches:
-        v = curieosity.llm.json("notes_check", "large", [
+        got = curieosity.llm.blocks("notes_check", "large", [
             {"role": "system", "content": prompts.get("_CLI_NOTES_CHECK")},
             {"role": "user", "content": "THE STUDENT'S NOTES:\n\n" + "\n\n".join(b)}],
-            max_tokens=1500, temperature=0.0)
-        for p in (v or {}).get("problems") or []:
+            ["KIND", "WHERE", "SAYS", "RIGHT", "BELIEF", "PROBLEMS"], "KIND", max_tokens=1500, temperature=0.0)
+        for p in got:
             if isinstance(p, dict) and str(p.get("says") or "").strip() and str(p.get("right") or "").strip():
                 problems.append({k: str(p.get(k) or "").strip() for k in ("kind", "where", "says", "right", "belief")})
     gaps = []

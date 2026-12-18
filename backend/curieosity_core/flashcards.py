@@ -38,19 +38,19 @@ def generate(curieosity, topic: str = "", n: int = 10) -> dict:
             break
         before = len(cards)
         try:
-            obj = curieosity.llm.json("flashcards", "large", [
+            got = curieosity.llm.blocks("flashcards", "large", [
             {"role": "system", "content": prompts.get("_FLASHCARD_GEN_SYSTEM_PROMPT")},
             {"role": "user", "content":
                 f"Write {want} flashcards" + (f" on: {topic}" if topic else " on the key ideas")
                 + (f"\nDo not repeat these: {'; '.join(c['front'][:60] for c in cards)}" if cards else "")
                 + f'\n\nMATERIAL:\n"""\n{material[:12000]}\n"""'}],
-                max_tokens=300 + 120 * want, temperature=0.5) or {}
+                ["FRONT", "BACK", "CARDS"], "FRONT", max_tokens=300 + 120 * want, temperature=0.5)
         except NoModel as e:
             if not cards:
                 raise
             short = f"the model stopped answering ({str(e).split(' — ')[-1][:120]})"
             break
-        for c in obj.get("cards") or []:
+        for c in [x for b in got for x in (b["cards"] if isinstance(b.get("cards"), list) else [b])]:
             if not isinstance(c, dict):
                 continue
             front = re.sub(r"^\s*(?:Q:|\d+[.)])\s*", "", " ".join(str(c.get("front") or "").split()))

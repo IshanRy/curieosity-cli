@@ -8,7 +8,7 @@ Curieosity, the study tutor, in your terminal. It reads your notes, answers from
 curl -fsSL https://raw.githubusercontent.com/IshanRy/curie-cli/main/install.sh | bash
 ```
 
-That installs [uv](https://docs.astral.sh/uv) if you don't have it, which brings its own Python, so it doesn't matter what's on your machine. Then it installs Curieosity, with the local embedder, as a `curieosity` command. Read [`install.sh`](install.sh) first if you like; it's short. Run it again to update. `uv tool uninstall curieosity-cli` removes it (your notes in `~/Curieosity` stay).
+That installs [uv](https://docs.astral.sh/uv) if you don't have it, which brings its own Python, so it doesn't matter what's on your machine. Then it installs Curieosity, with the local embedder, as a `curieosity` command (or `cu2`, for short). Read [`install.sh`](install.sh) first if you like; it's short. Run it again to update. `uv tool uninstall curieosity-cli` removes it (your notes in `~/Curieosity` stay).
 
 While the repository is private, that `curl` line answers 404 (GitHub only serves raw files of a
 public repo without a login). Install from a clone instead, which uses your own git login:
