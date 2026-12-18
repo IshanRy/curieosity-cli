@@ -165,10 +165,13 @@ def _again(c, topic, sid, debug, quiet):
 
 
 def _question(c, topic, debug, stats):
-    """One checked question on `topic`. -> True right, False wrong, None skipped."""
+    """One checked question on `topic`. -> True right, False wrong, None skipped,
+    "failed" when no question could be written (never counted as either)."""
     cli = _cli()
     q = cli._quiz(c, topic, 1, "medium", debug)
-    if not q or not q.get("answers"):
+    if not q:
+        return "failed"
+    if not q.get("answers"):
         return None
     stats["asked"] += 1
     if q.get("score"):
@@ -218,32 +221,48 @@ def follow_up(c, topic, sid, debug, quiet, stats, in_lesson=True):
         if first:
             stats["first_time"] += 1
         stats.setdefault("landed_topics", []).append(topic)
+        lead, ask_now = "Nice. Test your understanding, or move on?", False
+        stop = ("■  Stop the lesson", "") if in_lesson else ("⌨  Back to chat", "")
         while True:
-            opts = [("?  Test my understanding with a question", "one question, marked"),
-                    ("→  Move on to the next topic", "")]
-            opts.append(("■  Stop here", "") if in_lesson else ("⌨  Back to chat", ""))
-            e = choose("Nice. Test your understanding, or move on?", opts)
-            if e is None or e == 2:
-                return "stop" if in_lesson else "chat"
-            if e == 1:
-                return "next"
+            if not ask_now:
+                e = choose(lead, [("?  Test my understanding with a question", "one question, marked"),
+                                  ("→  Move on to the next topic", ""), stop])
+                if e is None or e == 2:
+                    return "stop" if in_lesson else "chat"
+                if e == 1:
+                    return "next"
+            ask_now = False
             got = _question(c, topic, debug, stats)
-            if got is False:
-                f = choose("Not quite. What now?",
-                           [("↻  Explain it another way", ""), ("?  Try another question", ""),
-                            ("→  Move on to the next topic", ""),
-                            ("■  Stop the lesson", "") if in_lesson else ("⌨  Back to chat", "")])
+            if got == "failed":                 # no question was written: never a right answer
+                f = choose("No question this time. What now?",
+                           [("↻  Try again", "a short wait first helps"),
+                            ("→  Move on to the next topic", ""), stop])
                 if f == 0:
-                    stats["again"] += 1
-                    first = False
-                    _again(c, topic, sid, debug, quiet)
-                    break                       # back to "Did that land?"
-                if f == 1:
+                    ask_now = True
                     continue
-                if f == 2:
+                if f == 1:
                     return "next"
                 return "stop" if in_lesson else "chat"
-            # right, or skipped: offer the same two doors again
+            if got is True:
+                lead = "Spot on. Another question, or move on?"
+                continue
+            if got is None:
+                lead = "Skipped. Test your understanding, or move on?"
+                continue
+            f = choose("Not quite. What now?",
+                       [("↻  Explain it another way", ""), ("?  Try another question", ""),
+                        ("→  Move on to the next topic", ""), stop])
+            if f == 0:
+                stats["again"] += 1
+                first = False
+                _again(c, topic, sid, debug, quiet)
+                break                           # back to "Did that land?"
+            if f == 1:
+                ask_now = True
+                continue
+            if f == 2:
+                return "next"
+            return "stop" if in_lesson else "chat"
 
 
 # ── the lesson ──────────────────────────────────────────────────────────────

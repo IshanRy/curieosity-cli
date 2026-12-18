@@ -158,6 +158,37 @@ def _short_err(e) -> str:
     return "; ".join(out) or text[:200]
 
 
+def _plain_err(e) -> str:
+    """What a failed model call means for the student, in one sentence: never the
+    provider's own text (model names, token counts, organisation ids). /trace has that."""
+    t = str(e).lower()
+    if "daily limit" in t:
+        return "today's free allowance on your models is used up"
+    if "rate limited" in t or "per minute" in t or "too big for this model" in t:
+        return "the models are busy right now (the free per-minute allowance ran out, even after waiting)"
+    if "refused" in t or "401" in t or "403" in t:
+        return "your API key was refused — /setup to check it" if _IN_CHAT else \
+            "your API key was refused — curieosity setup to check it"
+    if "not reachable" in t or "timed out" in t or "connection" in t:
+        return "couldn't reach the model — check your connection"
+    if "no model is set up" in t:
+        return "no model is set up yet"
+    return "the model didn't answer"
+
+
+def _model_failed(e, what="that") -> None:
+    """A failed model call, said kindly and once, with where the details are."""
+    why = _plain_err(e)
+    print(look.fg("pink", f"✗ Couldn't write {what}: ") + why + ".")
+    if "daily" in why:
+        print(dim("  A backup provider (" + _hint("curieosity setup", "/setup")
+                  + " → Add a backup provider) answers when this happens."))
+    elif "busy" in why:
+        print(dim("  Give it a minute and try again."))
+    print(dim("  (" + _hint("curieosity trace", "/trace") + " shows exactly what happened)"))
+    _FAILED[0] = True
+
+
 def _print_trace(trace):
     if not trace:
         return
@@ -566,12 +597,8 @@ def _show_turn(c, r, debug, tv=None):
     styled = look.depth() > 0
     lines_up = tv.answer_lines if tv else 0
     if r.get("error"):
-        # Said once, readably: which models and why, never the provider's raw JSON.
-        why = _short_err(r["error"])
-        print(red("Couldn't get an answer: ") + why)
-        if "daily limit" in why:
-            print(dim("  The free daily allowance is used up. A backup provider (" + _hint("curieosity setup", "/setup")
-                      + " → Add a backup provider) answers when this happens."))
+        # Said once, in plain words: never the provider's own text. /trace has that.
+        _model_failed(r["error"], "an answer")
         if debug:
             _print_trace(r.get("trace"))
         return None
@@ -1057,7 +1084,12 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
         view.begin()
     try:
         q = make() if make else quizmod.generate(c, topic, n, difficulty)
-    except (ValueError, NoModel, planner.PlanError) as e:
+    except NoModel as e:
+        if view:
+            view.end()
+        _model_failed(e, "the question" if n == 1 else "the questions")
+        return
+    except (ValueError, planner.PlanError) as e:
         if view:
             view.end()
         _fail(str(e))
@@ -1377,7 +1409,12 @@ def cmd_flashcards(a):
         view.begin()
     try:
         deck = fcmod.generate(c, topic, a.n)
-    except (ValueError, NoModel) as e:
+    except NoModel as e:
+        if view:
+            view.end()
+        _model_failed(e, "the flashcards")
+        return
+    except ValueError as e:
         if view:
             view.end()
         _fail(str(e))
@@ -1457,7 +1494,7 @@ def cmd_fix(a):
         except NoModel as e:
             if view:
                 view.end()
-            _fail(f"No model answered: {_short_err(e)}")
+            _model_failed(e, "the explanation")
             return
         if view:
             view.end()
@@ -1503,7 +1540,7 @@ def cmd_review(a):
         gapmod.rediagnose(c)
         r = gapmod.review_day(c, since)
     except NoModel as e:
-        print(red(f"No model answered: {_short_err(e)}"))
+        _model_failed(e, "the review")
         return 1
     if not r["mistakes"]:
         print("No mistakes on record " + ("today." if a.days == 1 else f"in the last {a.days} days."))
@@ -1799,7 +1836,7 @@ def _check_notes(c, about=""):
     try:
         r = notes_check.check(c, about)
     except NoModel as e:
-        _fail(f"No model answered: {_short_err(e)}")
+        _model_failed(e, "the notes check")
         return
     if not r["total"]:
         print("There are no notes in this notebook yet.")

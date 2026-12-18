@@ -36,6 +36,8 @@ from curieosity_core.tutor import Curieosity, _might_assert  # noqa: E402
 
 FAILS = []
 KEY_DISAGREE = {"on": False}
+QUIZ_BUSY = {"on": False}           # the quiz writer's requests are rate limited
+BUSY, WAIT_S = {}, {}               # model -> 429s still to send, and the wait each asks for
 
 
 def check(name, cond):
@@ -249,6 +251,8 @@ class Fake(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "unknown field"})
             if body.get("model") == "busy-vision":
                 return self._send(429, {"error": "rate limited, try again in 90s"})
+            if QUIZ_BUSY["on"] and "You are an exam author" in str(body["messages"][0].get("content")):
+                return self._send(429, {"error": "rate limited, try again in 90s"})
             CALLS.append(f"num_ctx={body['options']['num_ctx']}")
             text = _reply(body["messages"])
             if body.get("stream"):
@@ -268,6 +272,17 @@ class Fake(BaseHTTPRequestHandler):
                 return self._send(200, {"choices": [{"message": {"content": ""}, "finish_reason": "stop"}],
                                         "usage": {"prompt_tokens": 50, "completion_tokens": mt,
                                                   "completion_tokens_details": {"reasoning_tokens": mt}}})
+            if BUSY.get(body.get("model"), 0) > 0:     # out of its per-minute allowance, for now
+                BUSY[body["model"]] -= 1
+                return self._send(429, {"error": {"message": (
+                    f"Rate limit reached for model `{body['model']}` in organization `o` service tier `on_demand` "
+                    "on tokens per minute (TPM): Limit 8000, Used 4374, Requested 5042. "
+                    f"Please try again in {WAIT_S.get(body['model'], 15)}s.")}})
+            if body.get("model") == "otpm" and body.get("max_tokens", 0) > 2000:
+                return self._send(429, {"error": {"message": (
+                    "Request too large for model `otpm` in organization `org_secret` service tier `on_demand` on "
+                    f"output tokens per minute (OTPM): Limit 2000, Requested {body['max_tokens']}, please "
+                    "reduce your message size and try again.")}})
             if body.get("model") == "capped":         # a model whose daily allowance is used up
                 return self._send(429, {"error": {"message": (
                     "Rate limit reached for model `capped` in organization `o` service tier `on_demand` on "
@@ -673,6 +688,37 @@ out1 = two.text("router", "small", [{"role": "user", "content": "hi"}], max_toke
 out2 = two.text("router", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
 check("a model at its daily limit hands over to the provider's other model", bool(out1) and bool(out2)
       and two.trace[0]["model"] == "capped" and two.trace[1]["model"] == "m2")
+BUSY.update({"busy1": 1, "busy2": 1})
+WAIT_S.update({"busy1": 15, "busy2": 12})
+both = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",
+                                          small="busy1", large="busy2")]})
+both._models = lambda p, tier: ["busy1", "busy2"]
+WAITED = []
+both._wait = lambda agent, name, e: WAITED.append((name, e.wait))
+out = both.text("quiz", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
+check("every model out of its per-minute allowance: wait for the soonest, then answer (not fail)",
+      bool(out) and WAITED == [("lmstudio", 12)] and both.trace[-1]["model"] == "busy2")
+BUSY.update({"busy1": 9, "busy2": 9})
+try:
+    both.text("quiz", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
+    check("still limited after the wait: it fails, once", False)
+except NoModel:
+    check("still limited after the wait: it fails (a few bounded waits, never endless)", len(WAITED) <= 3)
+BUSY.clear()
+oc = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",
+                                        small="otpm", large="otpm")]})
+out = oc.text("quiz", "small", [{"role": "user", "content": "hi"}], max_tokens=3000)
+check("an output-per-minute cap (Groq's OTPM) is met by asking for less room, not failed",
+      bool(out) and BODIES[-1]["max_tokens"] <= 2000)
+e = prov._rate_limited(_Resp("Request too large for model `q` in organization `org_x` service tier `on_demand` "
+                             "on output tokens per minute (OTPM): Limit 6000, Requested 9216, please reduce"))
+check("the OTPM message is read", e.never_fits and e.out_limit == 6000 and "org_x" not in str(e))
+from curieosity_core import cli as _cl  # noqa: E402
+_raw = ("Every model failed — groq · openai/gpt-oss-120b: rate limited: tokens per minute (4,374 of 8,000 used, "
+        "this needs 5,042); groq · qwen/qwen3.8-27b: rate limited (Request too large for model `qwen` in "
+        "organization `org_01kgsjzdk2` service tier `on_demand` on output tokens per minute (OTPM): Lim)")
+check("a rate limit is said in plain words: no model names, token counts or organisation ids",
+      "busy" in _cl._plain_err(_raw) and not any(x in _cl._plain_err(_raw) for x in ("org_", "gpt-oss", "4,374")))
 check("only that model is paused, not the whole provider, and it says why",
       "daily limit used up" in two._paused("lmstudio", "capped") and not two._paused("lmstudio", "m2")
       and "min" in two._paused("lmstudio", "capped"))
@@ -820,6 +866,19 @@ check("the lesson ends with a summary", "Lesson over" in out and "topics taught 
 out = feed("teach", stdin="").stdout
 check("the next lesson picks up at the first topic that hasn't landed",
       "LESSON 3 OF 3" in out and "Active transport" in out)
+# The question can't be written (rate limited): say so plainly, and never as if they got it right.
+#   landed (1) → test me (1) → [no question] → try again (1) → [no question] → stop (3)
+QUIZ_BUSY["on"] = True
+out = feed("teach", stdin="1\n1\n1\n3\n").stdout
+QUIZ_BUSY["on"] = True
+q1 = feed("quiz", "osmosis", "-n", "1").stdout
+QUIZ_BUSY["on"] = False
+check("no question written: a plain 'couldn't', never the provider's own words",
+      "Couldn't write the question" in q1 and "busy" in q1 and "Every model failed" not in q1
+      and "try again in 90s" not in q1)
+check("no question written: not treated as a right answer", out.count("No question this time") == 2
+      and "Spot on" not in out and out.count("Nice. Test your understanding") == 1)
+check("'Try again' asks the question again straight away", out.count("writing a question") == 2)
 import prompts as _pr  # noqa: E402
 check("the tutor is told not to end on its own check-in",
       "did that land, and would they like a question" not in _pr.get("_CONVERSATION_SYSTEM_PROMPT")
@@ -1298,8 +1357,8 @@ _env2.pop("GROQ_API_KEY", None)          # an earlier test sets one, and the env
 _p = subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), "ask", "what is a cell?"],
                     capture_output=True, text=True, env=_env2, timeout=90)
 check("a failed ask exits with status 1", _p.returncode == 1)
-check("and says why once, with no raw JSON", _p.stdout.count("Couldn't get an answer") == 1
-      and "{" not in _p.stdout and "not reachable" in _p.stdout)
+check("and says why once, in plain words, with no raw JSON", _p.stdout.count("Couldn't write an answer") == 1
+      and "{" not in _p.stdout and "couldn't reach the model" in _p.stdout)
 check("a file it can't read is reported, not skipped silently", "slides.key" in _p.stdout
       and "can't read .key files" in _p.stdout)
 _p2 = subprocess.run([sys.executable, os.path.join(root, "curieosity.py"), "sources"],

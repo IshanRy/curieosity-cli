@@ -161,6 +161,7 @@ class LLM:
         self._why: dict = {}            # the same key -> why it's paused, in words
         self._cap: dict = {}            # (provider, model) -> most tokens one request may be
         self._scale: dict = {}          # (provider, model) -> its token count / ours, seen in a 413
+        self._out_cap: dict = {}        # (provider, model) -> most output room one request may ask for
         self.on_event = None            # callback for live events (the CLI's step view)
 
     # ── chat ────────────────────────────────────────────────────────────────
@@ -182,11 +183,15 @@ class LLM:
             self.trace[-1]["parse"] = "unreadable JSON"
         return obj
 
-    def _call(self, agent, tier, messages, *, json_mode, max_tokens, temperature, stream=None) -> str:
+    def _call(self, agent, tier, messages, *, json_mode, max_tokens, temperature, stream=None,
+              _only=None) -> str:
         if not self.chain:
             raise NoModel("No model is set up. Run `curieosity setup` first.")
         errors = []
+        waits = []          # (seconds, provider, model, error): per-minute limits worth waiting out
         targets = [(p, m) for p in self.chain for m in self._models(p, tier)]
+        if _only:
+            targets = [(p, m) for p, m in targets if (p.get("name", "?"), m) == _only]
         for ti, (p, model) in enumerate(targets):
             name = p.get("name", "?")
             paused = self._paused(name, model)
@@ -199,6 +204,9 @@ class LLM:
             more = any(not self._paused(q.get("name", "?"), m) for q, m in targets[ti + 1:])
             t0 = time.time()
             room = max_tokens + (THINK_HEADROOM if thinks(model) else 0)
+            out_cap = self._out_cap.get((name, model))
+            if out_cap:
+                room = min(room, out_cap)
             rec = {"agent": agent, "provider": name, "model": model, "tier": tier,
                    "in_tokens": _count(messages), "messages": _no_pixels(messages),
                    "max_tokens": room, "answer_budget": max_tokens,
@@ -222,6 +230,11 @@ class LLM:
                     # Bigger than the model's whole per-minute allowance (Groq's 413, or a 429
                     # that says so): it can never be sent as is. Remember the limit, cut the
                     # history and the notes down to fit, and send it again.
+                    if e.out_limit and room > e.out_limit * 0.9 and trims < MAX_TRIMS:
+                        trims += 1
+                        room = self._out_cap[(name, model)] = int(e.out_limit * 0.9)
+                        rec["max_tokens"] = room
+                        continue
                     if e.never_fits and e.limit and trims < MAX_TRIMS:
                         trims += 1
                         self._cap[(name, model)] = e.limit
@@ -233,7 +246,7 @@ class LLM:
                     # out, visibly, and try the same call again. A prompt bigger than the
                     # model's whole per-minute allowance can never fit, so never wait for that.
                     if (e.wait and e.wait <= (SHORT_WAIT if more else MAX_RATE_WAIT) and not e.never_fits
-                            and attempt - trims < MAX_RATE_RETRIES):
+                            and attempt - trims < MAX_RATE_RETRIES and not _only):
                         self._wait(agent, name, e)
                         continue
                     if stream is not None:
@@ -243,6 +256,10 @@ class LLM:
                     self.emit(kind="error", agent=agent, provider=name, model=model,
                               ms=rec["ms"], error=str(e), detail=e.detail)
                     errors.append(f"{name} · {model}: {e}" + (f" ({e.detail})" if e.detail else ""))
+                    # skipped for another model, not waited for yet: maybe worth one wait at the end
+                    if (not e.never_fits and attempt == trims
+                            and e.pause_why in ("per-minute limit reached", "rate limited")):
+                        waits.append((e.wait or 20.0, name, model, e))
                     if e.cool:
                         key = (name, "*" if e.whole_provider else model)
                         self._down[key] = time.time() + e.cool
@@ -294,6 +311,19 @@ class LLM:
             if tpm:
                 self._cap[(name, model)] = tpm      # the allowance, from its own headers
             return out
+        # Every model was only out of its per-minute allowance: that comes back within the
+        # minute, so wait for the soonest one (visibly) rather than fail what the student asked for.
+        if waits and not _only:
+            secs, name, model, e = min(waits, key=lambda w: w[0])
+            if secs <= MAX_RATE_WAIT:
+                e.wait = secs
+                self._wait(agent, name, e)
+                self._down.pop((name, model), None)
+                try:
+                    return self._call(agent, tier, messages, json_mode=json_mode, max_tokens=max_tokens,
+                                      temperature=temperature, stream=stream, _only=(name, model))
+                except NoModel as again:
+                    errors.append(str(again).replace("Every model failed — ", ""))
         raise NoModel("Every model failed — " + "; ".join(errors[-4:]))
 
     def _fit(self, agent, provider, messages, model, room, limit, rec, asked=0):
@@ -720,8 +750,9 @@ def _in(secs: float) -> str:
 
 class _Skip(Exception):
     def __init__(self, msg, cool=0, wait=0.0, detail="", never_fits=False, limit=0, asked=0,
-                 whole_provider=False, pause_why=""):
+                 whole_provider=False, pause_why="", out_limit=0):
         super().__init__(msg)
+        self.out_limit = out_limit    # most output tokens one request may ask for (Groq's OTPM), 0 = n/a
         self.whole_provider = whole_provider  # the key or the server is the problem, not one model
         self.pause_why = pause_why    # how a later skip should say why it's paused
         self.limit = limit            # the allowance it is too big for, in tokens (0 = unknown)
@@ -742,6 +773,8 @@ MAX_TRIMS = 2
 
 _GROQ_LIMIT = re.compile(r"on (tokens|requests) per (minute|day)[^:]*:\s*Limit (\d+), Used (\d+), Requested (\d+)",
                          re.I)
+# "Request too large for model `x` … on output tokens per minute (OTPM): Limit 6000, Requested 9216"
+_OTPM = re.compile(r"output tokens per minute[^:]*:\s*Limit (\d+)(?:,\s*Used (\d+))?(?:,\s*Requested (\d+))?", re.I)
 _TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)(ms|s)", re.I)
 
 
@@ -793,6 +826,15 @@ def _rate_limited(resp) -> "_Skip":
     m = _TRY_AGAIN.search(msg)
     if m and not wait:
         wait = int(m.group(1) or 0) * 60 + float(m.group(2)) / (1000 if m.group(3) == "ms" else 1)
+    o = _OTPM.search(msg)
+    if o:
+        limit, asked = int(o.group(1)), int(o.group(3) or 0)
+        if asked > limit or "too large" in msg.lower():
+            # max_tokens alone is over the cap: asking for less room fixes it, waiting never does
+            return _Skip(f"asks to write more than this model may per minute ({limit:,} tokens)",
+                         never_fits=True, out_limit=limit, detail="sent again with less room")
+        return _Skip(f"rate limited: output tokens per minute ({limit:,})", cool=int(wait) + 1 if wait else 30,
+                     wait=wait, pause_why="per-minute limit reached")
     g = _GROQ_LIMIT.search(msg)
     if g:
         what, per, limit, used, asked = g.group(1).lower(), g.group(2).lower(), *map(int, g.groups()[2:])
