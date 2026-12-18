@@ -323,7 +323,7 @@ def secret(label: str):
     sys.stdout.flush()
     chars: list = []
     try:
-        tty.setcbreak(fd)
+        tty.setcbreak(fd, termios.TCSANOW)      # NOW, not FLUSH: keep what was typed ahead
         while True:
             b = os.read(fd, 1)
             if b in (b"", b"\x04", b"\x03"):

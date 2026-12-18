@@ -158,18 +158,21 @@ class Prompt:
         self.history: list = []
 
     # Plain input() where nothing can be drawn.
-    def read(self) -> str:
+    def read(self, initial: str = "") -> str:
+        """`initial`: text already typed (into a menu that handed over to this prompt)."""
         if not interactive():
+            if initial:
+                return initial
             return input(self.styled if sys.stdout.isatty() else self.plain)
-        return self._edit()
+        return self._edit(initial)
 
-    def _edit(self) -> str:
-        self.buf, self.pos = [], 0
+    def _edit(self, initial: str = "") -> str:
+        self.buf, self.pos = list(initial), len(initial)
         self.sel, self.hidden, self.row = 0, False, 0
         self.hist_at, self.draft = len(self.history), ""
         fd = sys.stdin.fileno()
         old = termios.tcgetattr(fd)
-        tty.setcbreak(fd)
+        tty.setcbreak(fd, termios.TCSANOW)      # NOW, not FLUSH: keep what was typed ahead
         sys.stdout.write("\n")
         try:
             self._draw()

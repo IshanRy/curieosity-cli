@@ -111,7 +111,7 @@ def _ask_background():
         return None
     reply = b""
     try:
-        tty.setcbreak(fd)
+        tty.setcbreak(fd, termios.TCSANOW)      # NOW, not FLUSH: keep what was typed ahead
         sys.stdout.write("\x1b]11;?\x07")
         sys.stdout.flush()
         import time
@@ -360,7 +360,7 @@ class raw_input_mode:
             if sys.stdin.isatty():
                 self.fd = sys.stdin.fileno()
                 self.old = termios.tcgetattr(self.fd)
-                tty.setcbreak(self.fd)
+                tty.setcbreak(self.fd, termios.TCSANOW)  # keep what was typed ahead
         except Exception:      # noqa: BLE001
             self.old = None
         hide_cursor(True)

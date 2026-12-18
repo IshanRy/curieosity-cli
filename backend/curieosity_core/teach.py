@@ -92,9 +92,20 @@ def summary(stats):
     _box(lines)
 
 
-def choose(title, options):
-    """A standalone prompt with buttons. options: [(label, detail)]. -> index, or None (Esc)."""
-    return _cli()._buttons(title, options)
+class _TypedIn(Exception):
+    """The student started typing instead of pressing a button."""
+    def __init__(self, text):
+        super().__init__(text)
+        self.text = text
+
+
+def choose(title, options, typing=False):
+    """A standalone prompt with buttons. options: [(label, detail)]. -> index, or None (Esc).
+    typing: a question typed instead of a button raises _TypedIn with what was typed."""
+    k = _cli()._buttons(title, options, typing=typing)
+    if isinstance(k, menu.Typed):
+        raise _TypedIn(k)
+    return k
 
 
 # ── where the lessons got to ────────────────────────────────────────────────
@@ -192,10 +203,26 @@ def _own_question(c, sid, debug, quiet):
 
 # ── the follow-up after an explanation ──────────────────────────────────────
 def follow_up(c, topic, sid, debug, quiet, stats, in_lesson=True):
-    """"Did that land?" and everything from it. -> "next", "stop" or "chat"."""
+    """"Did that land?" and everything from it. -> "next", "stop", "chat", or (in chat) a
+    menu.Typed: a question the student started typing instead, for the prompt to finish.
+    In a lesson a typed question is answered there, then "Did that land?" comes back."""
+    while True:
+        try:
+            return _follow_up(c, topic, sid, debug, quiet, stats, in_lesson)
+        except _TypedIn as t:
+            if not in_lesson:
+                return t.text
+            from .prompt import Prompt
+            cli = _cli()
+            q = Prompt(("cu > ", cli.bold("cu > ")), cli.SLASH, style=cli._MENU_STYLE).read(initial=t.text).strip()
+            if q:
+                _say(c, q, sid, debug, quiet)
+
+
+def _follow_up(c, topic, sid, debug, quiet, stats, in_lesson=True):
     first = True
     while True:
-        a = choose("Did that land?", [("✓  Yes, got it", ""), ("✗  Not really", "")])
+        a = choose("Did that land?", [("✓  Yes, got it", ""), ("✗  Not really", "")], typing=True)
         if a is None:
             return "stop" if in_lesson else "chat"
         if a == 1:
@@ -226,7 +253,7 @@ def follow_up(c, topic, sid, debug, quiet, stats, in_lesson=True):
         while True:
             if not ask_now:
                 e = choose(lead, [("?  Test my understanding with a question", "one question, marked"),
-                                  ("→  Move on to the next topic", ""), stop])
+                                  ("→  Move on to the next topic", ""), stop], typing=True)
                 if e is None or e == 2:
                     return "stop" if in_lesson else "chat"
                 if e == 1:
@@ -334,5 +361,8 @@ def after_reply(c, nb, r, sid, debug, quiet, asked=""):
     topic = r.get("topic") or asked
     stats = {"taught": 1, "first_time": 0, "asked": 0, "right": 0, "again": 0}
     nxt = follow_up(c, topic, sid, debug, quiet, stats, in_lesson=False)
+    if isinstance(nxt, menu.Typed):
+        return nxt
     if nxt == "next":
         run(c, nb, sid, debug, quiet, start=topic)
+    return None

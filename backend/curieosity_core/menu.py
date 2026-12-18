@@ -21,6 +21,11 @@ except ImportError:          # Windows
 BACK = None
 
 
+class Typed(str):
+    """What pick() returns when, in `typing` mode, the student starts typing instead of
+    choosing: the text so far. The caller hands it to the prompt, so nothing is lost."""
+
+
 def interactive() -> bool:
     return (termios is not None and sys.stdin.isatty() and sys.stdout.isatty()
             and os.environ.get("CURIEOSITY_PLAIN") is None)
@@ -32,7 +37,7 @@ class _Raw:
     def __enter__(self):
         self.fd = sys.stdin.fileno()
         self.old = termios.tcgetattr(self.fd)
-        tty.setcbreak(self.fd)
+        tty.setcbreak(self.fd, termios.TCSANOW)  # keep what was typed ahead
         return self
 
     def __exit__(self, *exc):
@@ -65,6 +70,8 @@ def _read_key() -> str:
             raise KeyboardInterrupt
         if ch == b"\x04":
             return "back"
+        if ch[0] >= 0xC0:                  # the rest of a UTF-8 character
+            ch += os.read(fd, 1 if ch[0] < 0xE0 else 2 if ch[0] < 0xF0 else 3)
         return ch.decode("utf-8", "ignore")
 
 
@@ -79,7 +86,7 @@ def _fit(s: str, width: int) -> str:
 
 
 def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, numbers=True, keys: str = "",
-         left=None, left_w: int = 0, collapse=False, wrap=False):
+         left=None, left_w: int = 0, collapse=False, wrap=False, typing=False):
     """items: [label] or [(label, detail)]. -> the chosen index, or None (back).
 
     `style` is a dict of colour functions from the CLI: bold, dim, accent.
@@ -88,7 +95,10 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
     pre-coloured string per line, `left_w` characters wide.
     Long labels and descriptions always go on over more lines; nothing is cut off.
     (`wrap` is still accepted, for callers that ask for it.)
-    `collapse`: once answered, the list is wiped and only "title  answer" stays."""
+    `collapse`: once answered, the list is wiped and only "title  answer" stays.
+    `typing`: the list sits under a text prompt, so a letter (or any key that isn't a
+    number, an arrow, Enter or Esc) closes it and comes back as Typed(text): j/k/q are
+    letters then, not moves. Typed answers in plain mode come back the same way."""
     st = style or {}
     bold, dim, accent = st.get("bold", str), st.get("dim", str), st.get("accent", str)
     rows = [(i, "") if isinstance(i, str) else (i[0], i[1] if len(i) > 1 else "") for i in items]
@@ -111,7 +121,9 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
             return None
         if keys and len(ans) == 1 and ans in keys[:len(rows)]:  # (len 1: see above)
             return keys.index(ans)
-        return int(ans) - 1 if ans.isdigit() and 1 <= int(ans) <= len(rows) else None
+        if ans.isdigit() and 1 <= int(ans) <= len(rows):
+            return int(ans) - 1
+        return Typed(ans) if typing and ans and not ans.isdigit() and ans not in ("q", "Q") else None
 
     cur = max(0, min(start, len(rows) - 1))
     left = left or []
@@ -157,11 +169,15 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
 
     sys.stdout.write("\x1b[?25l")          # hide the cursor while choosing
     chosen = None
+    typed = None
     try:
         raw = _Raw().__enter__()
         draw(first=True)
         while True:
             k = _read_key()
+            if typing and len(k) == 1 and k.isprintable() and not (k.isdigit() and numbers):
+                typed = Typed(k)
+                return typed
             if k in ("up", "k"):
                 cur = (cur - 1) % len(rows)
             elif k in ("down", "j", "\t"):
@@ -190,8 +206,9 @@ def pick(items, title: str = "", hint: str = "", start: int = 0, style=None, num
             pass
         if collapse:
             sys.stdout.write(f"\x1b[{drawn[0] + title_lines}A\r\x1b[J")
-            answer = accent(rows[chosen][0]) if chosen is not None else dim("cancelled")
-            sys.stdout.write((bold(title) + "  " if title else "  ") + answer + "\n")
+            if typed is None:              # typing: the menu goes quietly, the prompt takes over
+                answer = accent(rows[chosen][0]) if chosen is not None else dim("skipped")
+                sys.stdout.write((bold(title) + "  " if title else "  ") + answer + "\n")
         sys.stdout.write("\x1b[?25h")
         sys.stdout.flush()
 

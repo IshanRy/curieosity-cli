@@ -225,7 +225,7 @@ class _Screen:
     def __enter__(self):
         self.fd = sys.stdin.fileno()
         self.old = termios.tcgetattr(self.fd)
-        tty.setcbreak(self.fd)
+        tty.setcbreak(self.fd, termios.TCSANOW)  # keep what was typed ahead
         sys.stdout.write("\x1b[?1049h\x1b[?25l")
         return self
 

@@ -777,17 +777,23 @@ def cmd_teach(a):
     return cmd_chat(a)
 
 
-def _buttons(title, options, default=0):
+def _buttons(title, options, default=0, typing=False):
     """A choice as buttons when there's a terminal, a typed number when there isn't.
-    options: [label] or [(label, detail)]. -> index, or None (Esc / q)."""
+    options: [label] or [(label, detail)]. -> index, or None (Esc / q).
+    typing: the buttons sit where a question could be typed, so typing one closes them
+    and comes back as menu.Typed(text) for the prompt to carry on with."""
     if menu.interactive():
         print()
         return menu.pick(options, title=look.fg("blue", "◆ ") + bold(title) if look.depth() else title,
-                         hint="↑↓ · Enter · number · Esc", style=_MENU_STYLE, collapse=True)
+                         hint=("↑↓ · Enter · number · Esc · or just type a question" if typing
+                               else "↑↓ · Enter · number · Esc"),
+                         style=_MENU_STYLE, collapse=True, typing=typing)
     labels = [o if isinstance(o, str) else o[0] for o in options]
     ans = _ask_input("\n" + title + "  " + " / ".join(f"{n}={x.strip()}" for n, x in enumerate(labels, 1)),
                      str(default + 1), eof="")
-    return int(ans) - 1 if ans.isdigit() and 1 <= int(ans) <= len(labels) else None
+    if ans.isdigit() and 1 <= int(ans) <= len(labels):
+        return int(ans) - 1
+    return menu.Typed(ans) if typing and ans.strip() and ans.lower() not in ("q", "n", "no") else None
 
 
 def cmd_chat(a):
@@ -819,16 +825,19 @@ def _chat(a):
     from .prompt import Prompt
     line = Prompt(("cu > ", bold("cu > ")), SLASH, style=_MENU_STYLE)
     pending = getattr(a, "start", None)
+    prefill = ""                 # typed into buttons that handed over to the prompt
     if getattr(a, "teach", False):
         teach.run(c, nb, sid, debug, view is None)
         print(dim("\nback at the prompt — ask anything, /teach to carry on, / for commands"))
     elif getattr(a, "app", False) and not pending and menu.interactive():
         # One prompt, and the lesson starts on its own.
         if c.store.notebook_files(nb["id"]):
-            k = _buttons("Start teaching?", [("▶  Yes, start teaching", teach.start_detail(c, nb)),
+            k = _buttons("Start teaching?", typing=True, options=[("▶  Yes, start teaching", teach.start_detail(c, nb)),
                                              ("✎  No, I'll ask my own question", ""),
                                              ("☰  Open the menu", "plan, quizzes, gaps, notebooks")])
-            if k == 0:
+            if isinstance(k, menu.Typed):       # they started typing a question instead
+                prefill = str(k)
+            elif k == 0:
                 teach.run(c, nb, sid, debug, view is None)
                 print(dim("\nback at the prompt — ask anything, /teach to carry on, / for commands"))
             elif k == 2:
@@ -839,7 +848,7 @@ def _chat(a):
             print(bold("\ncu > ") + msg)
         else:
             try:
-                msg = line.read().strip()
+                msg, prefill = line.read(initial=prefill).strip(), ""
             except (EOFError, KeyboardInterrupt):
                 print()
                 return
@@ -957,7 +966,9 @@ def _chat(a):
             _sync(c, nb)                 # files dropped in mid-chat count from this message on
         r, tv = _turn(c, msg, sid, view is None, debug)
         _run_action(c, _show_turn(c, r, debug, tv), debug)
-        teach.after_reply(c, nb, r, sid, debug, view is None, asked=msg)
+        typed = teach.after_reply(c, nb, r, sid, debug, view is None, asked=msg)
+        if typed:
+            prefill = str(typed)
 
 
 # Every command chat knows: (name, what goes after it, what it does). The list
