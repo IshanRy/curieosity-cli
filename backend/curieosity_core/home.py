@@ -357,8 +357,10 @@ def run(embedded=False):
                       key=lambda g: (Store.urgency(g)[0], g["notebook_id"] != nb["id"], Store.urgency(g)[1:]))
         n_files = len(c.store.notebook_files(nb["id"]))
         sug_label, sug_action = suggestion(c, nb, plan, todo, gaps)
+        from . import teach
         items = [
             ("★ " + sug_label, "suggested"),
+            ("▶ Start teaching", teach.start_detail(c, nb) if n_files else "add notes first"),
             ("Chat with Curieosity", "ask anything about your notes"),
             ("Quiz me", "marked as you go; mistakes become gaps"),
             ("Study plan", f"{len(todo)} left today" if plan else "not made yet"),
@@ -391,7 +393,7 @@ def run(embedded=False):
             print(cli.red(cli.bold("Cu²⁺")) + "  " + cli.bold(nb["name"]) + cli.dim("   " + status.split(" · ", 1)[-1]))
             print()
             i = pick(rows, start=last, hint=hint)
-        if i is None or i == len(items) or (embedded and i == 1):
+        if i is None or i == len(items) or (embedded and i == 2):
             menu.clear()
             return 0
         last = i
@@ -399,20 +401,22 @@ def run(embedded=False):
             if i == 0:
                 sug_action()
             elif i == 1:
-                run_cmd("chat", wait=False)
+                run_cmd("teach", wait=False)
             elif i == 2:
-                quiz_menu(c, nb, plan)
+                run_cmd("chat", wait=False)
             elif i == 3:
-                plan_menu(c, nb)
+                quiz_menu(c, nb, plan)
             elif i == 4:
-                flashcards_menu(c, nb, plan)
+                plan_menu(c, nb)
             elif i == 5:
-                gaps_menu(c, nb)
+                flashcards_menu(c, nb, plan)
             elif i == 6:
-                run_cmd("review")
+                gaps_menu(c, nb)
             elif i == 7:
-                notebook_menu(c, nb)
+                run_cmd("review")
             elif i == 8:
+                notebook_menu(c, nb)
+            elif i == 9:
                 settings_menu(c)
         except KeyboardInterrupt:
             print()

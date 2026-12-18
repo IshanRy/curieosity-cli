@@ -9,6 +9,7 @@
     curieosity folder                   show the open notebook's folder in Finder
     curieosity add <file|folder>...     copy notes into the open notebook (or just drop them in)
     curieosity sources                  what's in the open notebook
+    curieosity teach                    a guided lesson: it picks the topics and teaches; you press buttons
     curieosity ask "question"           one question, one answer
     curieosity plan [new|today|done n]  your study plan for this notebook (--exam YYYY-MM-DD)
     curieosity diagnostic               one question per topic; rebuilds the plan around the results
@@ -711,7 +712,8 @@ def _run_action(c, action, session_debug):
         n, topic = action.get("count") or (5 if kind == "quiz" else 10), action.get("topic") or ""
         what = (f"{n}-question quiz" if kind == "quiz" and n > 1 else
                 "practice question" if kind == "quiz" else f"{n} flashcards")
-        if not asked and _ask_input(f"\nWant a {what} on {topic!r}? y/n", "y", eof="n") != "y":
+        if not asked and _buttons(f"Want a {what} on {topic}?",
+                                  [("✓  Yes, go", ""), ("✗  Not now", "")]) != 0:
             return
         if kind == "quiz":
             diff = action.get("difficulty") if action.get("difficulty") in quizmod.DIFFICULTY else "medium"
@@ -727,7 +729,8 @@ def _run_action(c, action, session_debug):
     elif kind == "web":
         if not config.web_url(c.cfg):
             print(dim("(web search isn't set up — `curieosity setup` to add Firecrawl)"))
-        elif asked or _ask_input(f"\nSearch the web for {action['query']!r}? y/n", "n", eof="n") == "y":
+        elif asked or _buttons(f"Search the web for {action['query']}?",
+                               [("⌕  Yes, search", "and add the best pages"), ("✗  No", "")], default=1) == 0:
             _web(c, action["query"], add=2)
 
 
@@ -739,6 +742,25 @@ def cmd_ask(a):
     _run_action(c, _show_turn(c, r, a.debug, tv), a.debug)
     if r.get("error"):
         return 1
+
+
+def cmd_teach(a):
+    """A lesson straight away, then the chat prompt to carry on from."""
+    a.teach, a.start, a.app = True, None, False
+    return cmd_chat(a)
+
+
+def _buttons(title, options, default=0):
+    """A choice as buttons when there's a terminal, a typed number when there isn't.
+    options: [label] or [(label, detail)]. -> index, or None (Esc / q)."""
+    if menu.interactive():
+        print()
+        return menu.pick(options, title=look.fg("blue", "◆ ") + bold(title) if look.depth() else title,
+                         hint="↑↓ · Enter · number · Esc", style=_MENU_STYLE, collapse=True)
+    labels = [o if isinstance(o, str) else o[0] for o in options]
+    ans = _ask_input("\n" + title + "  " + " / ".join(f"{n}={x.strip()}" for n, x in enumerate(labels, 1)),
+                     str(default + 1), eof="")
+    return int(ans) - 1 if ans.isdigit() and 1 <= int(ans) <= len(labels) else None
 
 
 def cmd_chat(a):
@@ -760,15 +782,30 @@ def _chat(a):
     if opening.fits() and not getattr(a, "start", None):
         for ln in opening.left_art()[:6]:          # the still tile; the animation is the home screen's
             print(ln)
+    from . import teach
     if getattr(a, "app", False):
         _welcome(c, nb)
-    else:
+    elif not getattr(a, "teach", False):
         print(dim(f"Curieosity · {nb['name']} — ask anything about the notes in this notebook.\n"
                   "  Just type. Say \"quiz me on X\" or \"make flashcards\" and it does it.\n"
-                  "  Type / to see every command · /exit goes back"))
+                  "  /teach for a guided lesson · / for every command · /exit goes back"))
     from .prompt import Prompt
     line = Prompt(("cu > ", bold("cu > ")), SLASH, style=_MENU_STYLE)
     pending = getattr(a, "start", None)
+    if getattr(a, "teach", False):
+        teach.run(c, nb, sid, debug, view is None)
+        print(dim("\nback at the prompt — ask anything, /teach to carry on, / for commands"))
+    elif getattr(a, "app", False) and not pending and menu.interactive():
+        # One prompt, and the lesson starts on its own.
+        if c.store.notebook_files(nb["id"]):
+            k = _buttons("Start teaching?", [("▶  Yes, start teaching", teach.start_detail(c, nb)),
+                                             ("✎  No, I'll ask my own question", ""),
+                                             ("☰  Open the menu", "plan, quizzes, gaps, notebooks")])
+            if k == 0:
+                teach.run(c, nb, sid, debug, view is None)
+                print(dim("\nback at the prompt — ask anything, /teach to carry on, / for commands"))
+            elif k == 2:
+                return "home"
     while True:
         if pending:
             msg, pending = pending, None
@@ -780,6 +817,19 @@ def _chat(a):
                 print()
                 return
         if not msg:
+            continue
+        if msg == "/" and menu.interactive():
+            k = menu.pick([(n, what) for n, _a, what in SLASH], title=look.fg("blue", "◆ ") + bold("Commands"),
+                          hint="↑↓ · Enter run · Esc close", style=_MENU_STYLE, collapse=True, numbers=False)
+            if k is None:
+                continue
+            name, need, _ = SLASH[k]
+            if need.startswith("<"):
+                extra = _ask_input(look.fg("pink", f"  {need.strip('<>')}"), eof="").strip()
+                if not extra:
+                    continue
+                name += " " + extra
+            pending = name
             continue
         if msg == "/" or msg in ("/help", "/?"):
             _slash_help()
@@ -803,6 +853,10 @@ def _chat(a):
                     who = "you" if m["role"] == "user" else "cu"
                     print(dim(f"  {who}: " + " ".join(str(m["content"]).split())[:100]))
                 print(dim("continuing that conversation — ask away"))
+            continue
+        if word in ("/teach", "/lesson", "/learn"):
+            teach.run(c, nb, sid, debug, view is None, start=rest.strip() or None)
+            print(dim("\nback at the prompt — ask anything, /teach to carry on, / for commands"))
             continue
         if word == "/new":
             sid = c.store.new_session()
@@ -876,11 +930,13 @@ def _chat(a):
             _sync(c, nb)                 # files dropped in mid-chat count from this message on
         r, tv = _turn(c, msg, sid, view is None, debug)
         _run_action(c, _show_turn(c, r, debug, tv), debug)
+        teach.after_reply(c, nb, r, sid, debug, view is None, asked=msg)
 
 
 # Every command chat knows: (name, what goes after it, what it does). The list
 # that opens under the prompt when you type "/" is this, filtered as you type.
 SLASH = [
+    ("/teach", "[topic]", "a guided lesson: it picks each topic and teaches it"),
     ("/quiz", "[topic|gaps]", "a 5-question quiz; 'gaps' = your gaps and check-ups"),
     ("/flashcards", "[topic]", "flashcards, reviewed here"),
     ("/plan", "[today|new|done <n>]", "your study plan"),
@@ -911,7 +967,7 @@ SLASH = [
     ("/exit", "", "quit (or back to the menu, if you came from it)"),
 ]
 # Words that are commands even without the "/" when sent on their own.
-_BARE = {"doctor", "trace", "history", "setup", "update", "help", "exit", "quit", "home", "menu", "notebooks",
+_BARE = {"teach", "doctor", "trace", "history", "setup", "update", "help", "exit", "quit", "home", "menu", "notebooks",
          "sources", "folder", "gaps", "next", "review"}
 # Commands chat runs exactly as the terminal does: /plan today == curieosity plan today
 _SLASH_RUNS = {"/plan": "plan", "/diagnostic": "diagnostic", "/flashcards": "flashcards", "/fix": "fix",
@@ -945,9 +1001,10 @@ def _welcome(c, nb):
         tip = ("find your weak spots and get a study plan", "/diagnostic")
     else:
         tip = ("test yourself", "/quiz")
-    print(bold("Curieosity") + dim("  " + status))
+    print(look.fg("blue", "◆ ", bold=True) + bold("Curieosity") + dim("  " + status))
     print(look.fg("blue", "★ ") + _wrap(tip[0] + "  →  " + tip[1], "  ").lstrip())
-    print(dim("Ask anything about your notes, or type / for commands. /home for the menu, /exit to quit."))
+    if not menu.interactive() or not n_files:
+        print(dim("Ask anything about your notes · /teach a lesson · / commands · /home menu · /exit"))
 
 
 def _app():
@@ -992,7 +1049,7 @@ def _pick(letters):
 
 def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
     """Run a quiz. `make` builds it (default: quiz.generate on `topic`)."""
-    print(dim(f"\nwriting {'the diagnostic' if kind == 'diagnostic' else f'{n} questions'}"
+    print(dim(f"\nwriting {'the diagnostic' if kind == 'diagnostic' else 'a question' if n == 1 else f'{n} questions'}"
               f"{' on ' + topic if topic and kind == 'quiz' else ''}…"))
     start = len(c.llm.trace)
     view = getattr(c.llm.on_event, "__self__", None)     # the StepView already watching, if any
@@ -1045,6 +1102,7 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
             c.store.finish_quiz(qid, score)
             print(dim(f"stopped — {score} right so far"))
             save()
+            q["score"], q["answers"] = score, answers
             return q
         answers[it["id"]] = pick
         m = quizmod.mark(c, qid, it, pick)
@@ -1068,8 +1126,14 @@ def _quiz(c, topic, n, difficulty, debug, make=None, kind="quiz"):
         for closed in m["closed"]:
             print(green(f"   gap closed: {closed}"))
     c.store.finish_quiz(qid, score)
-    print(bold(f"\n{score}/{len(q['items'])}") + dim("  — wrong answers are saved as gaps (curieosity gaps)"))
+    total = len(q["items"])
+    if total > 1:
+        print("\n" + bold(f"{score}/{total}  ") + look.fg("blue" if score * 2 >= total else "pink",
+                                                         _bar(score / total, 20))
+              + dim("  wrong answers are saved as gaps (/gaps)" if _IN_CHAT else
+                    "  wrong answers are saved as gaps (curieosity gaps)"))
     save()
+    q["score"], q["answers"] = score, answers
     return q
 
 
@@ -1926,9 +1990,15 @@ def main(argv=None):
             s.add_argument("question", nargs="+")
         else:
             s.add_argument("--start", help=argparse.SUPPRESS)   # a first message (from the home screen)
+            s.add_argument("--teach", action="store_true", help=argparse.SUPPRESS)  # start with a lesson
         s.add_argument("--debug", action="store_true")
         s.add_argument("--quiet", action="store_true", help="don't show the live steps")
         s.set_defaults(fn=fn)
+
+    s = sub.add_parser("teach", help="a guided lesson: Curieosity picks each topic and teaches it")
+    s.add_argument("--debug", action="store_true")
+    s.add_argument("--quiet", action="store_true", help="don't show the live steps")
+    s.set_defaults(fn=cmd_teach)
 
     s = sub.add_parser("quiz", help="a quiz from your notes")
     s.add_argument("topic", nargs="*")

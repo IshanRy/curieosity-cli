@@ -506,8 +506,9 @@ class Curieosity:
             focus = target or (gap.get("correction") if gap else "") or _subject_of(message, passages)
             action = {"type": kind, "topic": focus, "count": _int(sug.get("count")) or default_n,
                       "difficulty": str(sug.get("difficulty") or "medium")}
+        about = target or " ".join(w for w in retrieve.content_words(message) if w not in _ASKING)
         return {"answer": answer, "skill": skill, "sources": sources, "review": review,
-                "gap": gap, "passages": passages, "action": action,
+                "gap": gap, "passages": passages, "action": action, "topic": about,
                 "streamed": bool(live and live.text), "first_answer": pl.get("tutor_answer", "")}
 
     @staticmethod

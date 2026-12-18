@@ -58,8 +58,9 @@ def _notebook_passages(curieosity, nb) -> list:
                             f"WHERE c.source_id IN ({q}) ORDER BY c.source_id, c.id", tuple(sids))
 
 
-def syllabus(curieosity, nb, limit: int = 14, fresh: bool = False) -> list:
-    """The topics this notebook's notes actually teach, in the order they teach them."""
+def syllabus(curieosity, nb, limit: int = 14, fresh: bool = False, cache_only: bool = False) -> list:
+    """The topics this notebook's notes actually teach, in the order they teach them.
+    `cache_only`: only what is already known, never a model call ([] if nothing is)."""
     rows = _notebook_passages(curieosity, nb)
     if not rows:
         return []
@@ -69,6 +70,8 @@ def syllabus(curieosity, nb, limit: int = 14, fresh: bool = False) -> list:
         hit = curieosity.store.cache_get(key)
         if isinstance(hit, list) and hit:
             return hit
+    if cache_only:
+        return []
     step = max(1, len(rows) // 30)                      # evenly through every file, not the first 30
     text = "\n\n".join(r["text"][:700] for r in rows[::step][:30])
     v = curieosity.llm.json("syllabus", "small", [

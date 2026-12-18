@@ -797,6 +797,32 @@ run("plan")
 check("the notebook's topics are read once and cached", CALLS.count("syllabus") == calls_before)
 out = run("plan", "today").stdout
 check("curieosity plan today lists what to do and how", "1." in out and "curieosity " in out)
+# ── guided teaching: one prompt, then buttons ──────────────────────────────
+# Piped, the buttons are numbered answers: 1 = the first button.
+#   lesson 1: landed (1) → move on (2)
+#   lesson 2: didn't land (2) → another explanation (1) → re-taught → landed (1) → stop (3)
+TUTOR_USERS.clear()
+r = feed("teach", stdin="1\n2\n2\n1\n1\n3\n")
+out = r.stdout
+check("curieosity teach starts on the notes' first topic with no question typed",
+      "LESSON 1 OF 3" in out and "Osmosis and water potential" in out and r.returncode == 0)
+check("after an explanation the app asks 'Did that land?' itself", out.count("Did that land?") >= 3)
+check("yes → a question to test it, or the next topic",
+      "Test your understanding, or move on?" in out and "Move on to the next topic" in out)
+check("moving on teaches the next topic", "LESSON 2 OF 3" in out and "Enzymes and catalysis" in out)
+check("no → 'Would you like another explanation?'", "Would you like another explanation?" in out)
+check("yes to another explanation re-teaches it a different way",
+      any("different way" in u and "Enzymes and catalysis" in u for u in TUTOR_USERS))
+check("the lesson ends with a summary", "Lesson over" in out and "topics taught      2" in out)
+out = feed("teach", stdin="").stdout
+check("the next lesson picks up at the first topic that hasn't landed",
+      "LESSON 3 OF 3" in out and "Active transport" in out)
+import prompts as _pr  # noqa: E402
+check("the tutor is told not to end on its own check-in",
+      "did that land, and would they like a question" not in _pr.get("_CONVERSATION_SYSTEM_PROMPT")
+      and "The app asks \"Did that land?\" itself" in _pr.get("_READABILITY")
+      and "NEVER end with \"did that land?\"" in _pr.get("_CONVERSATION_SYSTEM_PROMPT"))
+
 out = run("plan", "done", "1").stdout
 check("curieosity plan done ticks a block off", "✓" in out
       and "[x]" in open(os.path.join(bio, "generated", "Study plan.md")).read())
@@ -846,7 +872,7 @@ def _top(q):
 
 
 check("the slash list filters fuzzily", _top("fc") == "/flashcards" and _top("qz") == "/quiz"
-      and _top("nxt") == "/next" and _top("diag") == "/diagnostic" and _top("") == "/quiz")
+      and _top("nxt") == "/next" and _top("diag") == "/diagnostic" and _top("") == "/teach")
 check("a prefix beats letters scattered through another command", _top("s") == "/sources"
       and _top("se") == "/search" and _top("fo") == "/folder")
 check("words in what a command does count too", _top("mistakes") in ("/review", "/check")
