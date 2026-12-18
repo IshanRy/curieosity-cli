@@ -28,6 +28,7 @@ import prompts
 
 from . import config, memory, retrieve
 from .grading import _same_gap  # noqa: F401  (gap focus for a topic)
+from .jsonfix import _strip_reasoning
 from .providers import LLM, NoModel
 from .review import parse_review
 from .store import Store
@@ -128,21 +129,70 @@ def _sort_problems(text: str):
     return fixes, notes_wrong
 
 
-def _cite(used, passages) -> list:
-    """The files an answer used, with the pages it named: "chapter4.pdf p.2, p.5".
-    A page counts only if a passage really came from it (no invented pages)."""
+def route_reply(raw) -> dict:
+    """The router's labelled lines -> the dict the pipeline reads ({} if nothing readable).
+    SKILL / TARGET / COUNT / DIFFICULTY / LANGUAGE, then REPLY (its own answer, or NONE)."""
+    from . import fields as fx
+    f = fx.fields(_strip_reasoning(str(raw or "")), ["SKILL", "TARGET", "COUNT", "DIFFICULTY", "LANGUAGE",
+                                                     "REPLY", "CAN_ANSWER", "ANSWER"], rest="REPLY")
+    if not f:
+        return {}
+    reply = f.get("reply") or (f.get("answer") if fx.yes(f.get("can_answer")) else "")   # JSON habit
+    return {"skill": str(f.get("skill") or "").strip().lower().split()[0] if f.get("skill") else "",
+            "target": f.get("target") or "", "count": fx.number(f.get("count"), 0),
+            "difficulty": str(f.get("difficulty") or "").strip().lower(), "language": f.get("language") or "",
+            "can_answer": bool(str(reply or "").strip()), "answer": str(reply or "").strip()}
+
+
+def tutor_reply(raw) -> dict:
+    """The tutor's labelled lines -> {covered, suggest, answer, labelled}.
+    COVERED: yes|no · SUGGEST: none | quiz 5 medium … · ANSWER: the reply (runs to the end).
+    A reply in JSON (an old habit) is read too; one with no labels at all is all answer."""
+    from . import fields as fx
+    text = _strip_reasoning(str(raw or "")).strip()
+    f = fx.fields(text, ["COVERED", "SUGGEST", "ANSWER"], rest="ANSWER")
+    labelled = bool(f)
+    if not f:
+        return {"covered": True, "suggest": {}, "suggest_raw": "", "answer": text, "labelled": False}
+    covered = fx.yes(f.get("covered"))
+    sug_raw = f.get("suggest") if isinstance(f.get("suggest"), str) else ""
+    sug = {}
+    if isinstance(f.get("suggest"), dict):                      # from JSON
+        sug = {k: v for k, v in f["suggest"].items()}
+        if str(sug.get("type") or "none") == "none":
+            sug = {}
+    elif sug_raw:
+        words = sug_raw.lower().replace(",", " ").split()
+        if words and words[0] in PRACTICE:
+            sug = {"type": words[0], "count": fx.number(sug_raw, 0),
+                   "difficulty": next((w for w in words if w in ("easy", "medium", "hard")), "medium")}
+    return {"covered": covered if covered is not None else True, "suggest": sug, "suggest_raw": sug_raw,
+            "answer": str(f.get("answer") or ""), "labelled": labelled}
+
+
+def cite(answer: str, passages: list) -> list:
+    """The files an answer drew on, worked out from the text (the model isn't asked to list
+    them, so it can't waste tokens on it or name a file it didn't use): a passage counts when
+    the answer shares enough of its distinctive words. Pages come from the passages that
+    counted: "chapter4.pdf p.2, p.5"."""
+    said = set(retrieve.content_words(answer))
+    if not said:
+        return []
     pages, order = {}, []
-    for u in [str(x) for x in (used or [])]:
-        for p in passages:
-            name = p["name"]
-            if not (u.startswith(name) or name in u):
-                continue
-            if name not in pages:
-                pages[name] = []
-                order.append(name)
-            pg = str(p.get("page") or "")
-            if pg and pg in u[u.find(name) + len(name):] and pg not in pages[name]:
-                pages[name].append(pg)
+    for p in passages:
+        words = set(retrieve.content_words(p.get("text") or ""))
+        if not words:
+            continue
+        shared = said & words
+        if len(shared) < 3 or len(shared) < 0.12 * min(len(words), 60):
+            continue
+        name = p["name"]
+        if name not in pages:
+            pages[name] = []
+            order.append(name)
+        pg = str(p.get("page") or "")
+        if pg and pg not in pages[name]:
+            pages[name].append(pg)
     return [name + (" " + ", ".join(sorted(pages[name], key=_page_key)) if pages[name] else "")
             for name in sorted(order)]
 
@@ -219,9 +269,13 @@ def _might_assert(message: str) -> bool:
 
 
 class AnswerStream:
-    """Pulls the "answer" string out of the tutor's JSON while it is still arriving,
-    so the student sees the answer being written, not a long pause then a wall.
-    The tutor's JSON puts "answer" last, after covered / used_sources / suggest."""
+    """Passes the student the tutor's answer while it is still arriving, so they see it
+    being written, not a long pause then a wall. The tutor writes COVERED and SUGGEST lines,
+    then ANSWER: and the reply: everything after ANSWER: is the answer, as it is (nothing to
+    unescape). A tutor that answers in JSON anyway is followed too (the "answer" string), and
+    one that skips the labels and just writes is streamed from the start."""
+    _LABEL = re.compile(r"^[ \t*_#>-]*(?:\*\*)?ANSWER(?:\*\*)?[ \t]*:[ \t]*\n?", re.I | re.M)
+    _ANY_LABEL = re.compile(r"^[ \t*_#>-]*(?:\*\*)?(?:COVERED|SUGGEST|ANSWER)(?:\*\*)?[ \t]*:", re.I)
     _KEY = re.compile(r'"answer"\s*:\s*"')
     _ESC = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
@@ -230,9 +284,16 @@ class AnswerStream:
         self.reset(tell=False)
 
     def reset(self, tell=True):
-        self.raw, self.i, self.text, self.done = "", -1, "", False
+        self.raw, self.i, self.text, self.done, self.mode = "", -1, "", False, ""
         if tell:
             self.on_text(None)
+
+    def _send(self, piece):
+        if not self.text:
+            piece = piece.lstrip("\n")         # "ANSWER:" arrives before its line break
+        if piece:
+            self.text += piece
+            self.on_text(piece)
 
     def __call__(self, piece):
         if piece is None:
@@ -240,6 +301,32 @@ class AnswerStream:
             return
         self.raw += piece
         if self.done:
+            return
+        if not self.mode:
+            head = self.raw.lstrip()
+            if not head:
+                return
+            if head.startswith("{") or head.startswith("```"):
+                self.mode = "json"
+            elif self._ANY_LABEL.match(head) or len(head) < 12:
+                self.mode = "lines" if self._ANY_LABEL.match(head) else ""
+                if not self.mode:
+                    return                      # too little yet to tell
+            else:
+                self.mode = "prose"             # no labels: the whole reply is the answer
+                self.i = len(self.raw) - len(head)
+        if self.mode == "prose":
+            self._send(self.raw[self.i:])
+            self.i = len(self.raw)
+            return
+        if self.mode == "lines":
+            if self.i < 0:
+                m = self._LABEL.search(self.raw)
+                if not m:
+                    return
+                self.i = m.end()
+            self._send(self.raw[self.i:])
+            self.i = len(self.raw)
             return
         if self.i < 0:
             m = self._KEY.search(self.raw)
@@ -343,11 +430,11 @@ class Curieosity:
         pl = self.last_pipeline = {"history_turns": len(turns), "gaps_given": state}
 
         # 1. Route ──────────────────────────────────────────────────────────
-        route = self.llm.json("router", "small", [
+        route = route_reply(self.llm.text("router", "small", [
             {"role": "system", "content": _P("_ROUTER_SYSTEM_PROMPT")
              + (f"\n\nSTUDENT STATE (context for your decision — never repeat it back):\n{state}"
                 if state else "")},
-            *turns, {"role": "user", "content": message}], max_tokens=500, temperature=0.0) or {}
+            *turns, {"role": "user", "content": message}], max_tokens=500, temperature=0.0))
         pl["route"] = route or "(router gave nothing readable — fell back to 'documents')"
         skill = str(route.get("skill") or "documents").strip().lower()
         language = self.cfg.get("language") or str(route.get("language") or "")
@@ -484,7 +571,7 @@ class Curieosity:
                 + f'\n"""\n{tutor_material}\n"""')
         else:
             parts.append("STUDY MATERIAL: none — nothing in this student's notes matches what they "
-                         "asked. Set \"covered\" false unless it is about this conversation itself.")
+                         "asked. Say COVERED: no unless it is about this conversation itself.")
         earlier = memory.as_block(rec)
         if earlier:
             parts.append(earlier)
@@ -497,11 +584,9 @@ class Curieosity:
         tutor_msgs = [{"role": "system", "content": system}, *turns,
                       {"role": "user", "content": "\n\n".join(parts)}]
         live = AnswerStream(self.on_answer) if self.on_answer else None
-        obj = self.llm.json("tutor", "large", tutor_msgs, max_tokens=1600, temperature=0.4, stream=live)
-        pl["tutor_parsed"] = obj is not None
-        if obj is None:
-            raw = (self.llm.trace[-1].get("output") or "") if self.llm.trace else ""
-            obj = {"answer": raw if raw and not raw.lstrip().startswith("{") else "", "covered": True}
+        raw = self.llm.text("tutor", "large", tutor_msgs, max_tokens=1600, temperature=0.4, stream=live)
+        obj = tutor_reply(raw)
+        pl["tutor_parsed"] = obj["labelled"]
         answer = str(obj.get("answer") or "").strip()
         pl["tutor_answer"] = answer
         pl["covered"] = obj.get("covered")
@@ -515,7 +600,7 @@ class Curieosity:
                     "action": {"type": "web", "query": target or message}, "sources": [],
                     "streamed": False, "discard_stream": bool(live and live.text)}
 
-        sources = _cite(obj.get("used_sources"), passages)
+        sources = cite(answer, passages)          # worked out here, not listed by the model
 
         # 4. Review ────────────────────────────────────────────────────────
         # The small model only CHECKS. If it finds problems, the tutor (the large
@@ -539,7 +624,7 @@ class Curieosity:
             g = self.record_gap(claim, right, "notes", topic=target)
             gap = gap or g
         action = None
-        sug = obj.get("suggest") if isinstance(obj.get("suggest"), dict) else {}
+        sug = obj.get("suggest") or {}
         if str(sug.get("type") or "") in PRACTICE:
             kind, default_n = PRACTICE[sug["type"]]
             # Practice is built on what's RIGHT: the subject, or the correction of a mistake
@@ -573,11 +658,12 @@ class Curieosity:
         if len(lines) < 4:
             return ""
         about = f"\nWHAT IT IS ABOUT: {target}" if target and target.lower() not in message.lower() else ""
-        obj = self.llm.json("pick", "small", [
+        from . import fields as fx
+        got = self.llm.fields("pick", "small", [
             {"role": "system", "content": _P("_CLI_PICK_SYSTEM")},
             {"role": "user", "content": f"MESSAGE:\n{message[:800]}{about}\n\nNUMBERED LINES:\n{listing}"}],
-            max_tokens=300, temperature=0.0)
-        keep = retrieve.parse_numbers(obj, len(lines)) if obj is not None else []
+            ["KEEP"], max_tokens=300, temperature=0.0)
+        keep = retrieve.parse_numbers({"keep": [got.get("keep")]}, len(lines)) if got else []   # ranges too
         pl["pick"] = {"lines": len(lines), "kept": keep}
         if not keep:
             # Unreadable, or "nothing here": a small model's empty answer is no reason to
@@ -622,21 +708,22 @@ class Curieosity:
         return review
 
     def _revise(self, tutor_msgs, obj, problems) -> str:
-        import json as _json
-        fixed = self.llm.json("revise", "large", tutor_msgs + [
-            {"role": "assistant", "content": _json.dumps(obj, ensure_ascii=False)},
+        first = (f"COVERED: yes\nSUGGEST: {obj.get('suggest_raw') or 'none'}\nANSWER:\n{obj.get('answer') or ''}")
+        raw = self.llm.text("revise", "large", tutor_msgs + [
+            {"role": "assistant", "content": first},
             {"role": "user", "content": _P("_CLI_REVISE").replace("{problems}", problems[:3000])}],
             max_tokens=1600, temperature=0.2)
-        if not fixed or (self.llm.trace and self.llm.trace[-1].get("finish") == "length"):
+        if not raw or (self.llm.trace and self.llm.trace[-1].get("finish") == "length"):
             return ""
-        return str(fixed.get("answer") or "").strip()
+        return str(tutor_reply(raw).get("answer") or "").strip()
 
     def _spot_misconception(self, message: str, answer: str):
-        v = self.llm.json("memory", "small", [
+        v = self.llm.fields("memory", "small", [
             {"role": "system", "content": _P("_CHAT_MISCONCEPTION_SYSTEM") + "\n\n" + _P("_CLI_BELIEF_RULE")},
             {"role": "user", "content": f"STUDENT'S MESSAGE:\n{message[:800]}\n\nTUTOR'S REPLY:\n{answer[:1500]}"}],
-            max_tokens=400, temperature=0.0)
-        if not v or v.get("wrong") is not True or not str(v.get("belief") or "").strip():
+            ["WRONG", "BELIEF", "CORRECTION"], max_tokens=400, temperature=0.0)
+        from . import fields as fx
+        if not v or fx.yes(v.get("wrong")) is not True or not str(v.get("belief") or "").strip():
             return None
         return self.record_gap(str(v["belief"]).strip(), str(v.get("correction") or "").strip(), "chat")
 

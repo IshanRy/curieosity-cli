@@ -183,6 +183,29 @@ class LLM:
             self.trace[-1]["parse"] = "unreadable JSON"
         return obj
 
+    def fields(self, agent: str, tier: str, messages: list, keys, *, rest: str = "", max_tokens: int = 900,
+               temperature: float = 0.2, stream=None) -> dict:
+        """A reply of labelled lines ("SKILL: documents"), read into {key: value} (see fields.py).
+        {} when nothing readable came back."""
+        from . import fields as fx
+        raw = self._call(agent, tier, messages, json_mode=False, max_tokens=max_tokens,
+                         temperature=temperature, stream=stream)
+        got = fx.fields(raw, keys, rest=rest)
+        if not got and self.trace:
+            self.trace[-1]["parse"] = "no labelled lines in the reply"
+        return got
+
+    def blocks(self, agent: str, tier: str, messages: list, keys, start: str, *, max_tokens: int = 900,
+               temperature: float = 0.2) -> list:
+        """A reply of repeated labelled blocks (FRONT / BACK, FRONT / BACK…) -> [{key: value}]."""
+        from . import fields as fx
+        raw = self._call(agent, tier, messages, json_mode=False, max_tokens=max_tokens,
+                         temperature=temperature)
+        got = fx.blocks(raw, keys, start)
+        if not got and self.trace and str(raw or "").strip() and "NONE" not in str(raw).upper():
+            self.trace[-1]["parse"] = "no labelled blocks in the reply"
+        return got
+
     def _call(self, agent, tier, messages, *, json_mode, max_tokens, temperature, stream=None,
               _only=None) -> str:
         if not self.chain:

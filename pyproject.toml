@@ -31,6 +31,7 @@ embed = ["fastembed>=0.4,<1"]
 
 [project.scripts]
 curieosity = "curieosity_core.cli:main"
+cu2 = "curieosity_core.cli:main"            # the short way to type it
 
 [tool.setuptools]
 package-dir = { "" = "backend" }

@@ -77,20 +77,27 @@ def explain(curieosity, state) -> str:
     return text
 
 
+def _plain(system: str) -> str:
+    """The shared explain prompt (remediation.py, also the web app's) asks for JSON; here its
+    output line is swapped for plain text, so there is no envelope to break."""
+    import re as _re
+    system = _re.sub(r"Output ONLY this JSON:.*$", "", system, flags=_re.S | _re.M).rstrip()
+    return system + ("\n\nSend back ONLY the explanation itself, as plain text, exactly as the student "
+                     "should read it: no JSON, no label, no quotes around it.")
+
+
 def _write(curieosity, tag, parts) -> str:
+    from .jsonfix import _coerce_json
     for attempt in range(2):
-        v = curieosity.llm.json("explain", "large", [
-            {"role": "system", "content": rem.explain_system(tag)},
+        text = curieosity.llm.text("explain", "large", [
+            {"role": "system", "content": _plain(rem.explain_system(tag))},
             {"role": "user", "content": "\n".join(parts)}],
-            max_tokens=1400, temperature=0.7 if attempt == 0 else 0.4)
-        text = str((v or {}).get("explanation") or "").strip()
+            max_tokens=1400, temperature=0.7 if attempt == 0 else 0.4).strip()
+        if text.startswith("{"):                       # JSON anyway (an old habit)
+            text = str((_coerce_json(text) or {}).get("explanation") or "").strip()
         if text:
             return text
-    # The JSON envelope failed twice; the teaching needn't. Ask for plain prose.
-    return curieosity.llm.text("explain", "large", [
-        {"role": "system", "content": rem.explain_system(tag)
-         + "\n\nReply with the explanation as PLAIN PROSE. No JSON."},
-        {"role": "user", "content": "\n".join(parts)}], max_tokens=1400, temperature=0.5).strip()
+    return ""
 
 
 def _problems(curieosity, state, text) -> str:
@@ -112,7 +119,7 @@ def check_question(curieosity, state, explanation: str):
     """One question that can only be answered from `explanation`. None if none came back usable."""
     material = state.get("material") or ""
     for attempt in range(2):
-        raw = curieosity.llm.json("quiz", "large", [
+        raw = curieosity.llm.text("quiz", "large", [
             {"role": "system", "content": prompts.get("_QUIZ_GEN_SYSTEM_PROMPT") + rem.QUESTION_SYSTEM_SUFFIX},
             {"role": "user", "content": "Write 1 multiple-choice question at medium difficulty that checks "
                                         "they can USE what was just explained. Its right answer must also be "
@@ -141,11 +148,11 @@ def _key_holds(curieosity, item, material) -> bool:
     letters = "ABCD"[:len(item["options"])]
     listing = "\n".join(f"{L}. {o}" for L, o in zip(letters, item["options"]))
     try:
-        v = curieosity.llm.json("key_check", "small", [
+        v = curieosity.llm.fields("key_check", "small", [
             {"role": "system", "content": prompts.get("_CLI_KEY_CHECK")},
             {"role": "user", "content": f"QUESTION:\n{item['question']}\n\nOPTIONS:\n{listing}"
                                         + (f'\n\nSTUDY MATERIAL:\n"""\n{material[:6000]}\n"""' if material else "")}],
-            max_tokens=200, temperature=0.0)
+            ["ANSWER"], max_tokens=200, temperature=0.0)
     except Exception:  # noqa: BLE001 — nothing to check it with: don't trust it
         return False
     pick = str((v or {}).get("answer") or "").strip().upper()[:1]

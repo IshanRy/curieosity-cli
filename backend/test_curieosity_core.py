@@ -91,11 +91,16 @@ def _reply(messages):
     if "ROUTER" in system[:200]:
         CALLS.append("router")
         if user.strip().lower() == "ok":               # what a real router did with "ok" to an offer
-            return json.dumps({"can_answer": True, "skill": "off_topic",
-                               "answer": "Sure thing! What specific part would you like to focus on next?"})
+            return ("SKILL: off_topic\nTARGET: NONE\nCOUNT: NONE\nDIFFICULTY: easy\nLANGUAGE: English\n"
+                    "REPLY: Sure thing! What specific part would you like to focus on next?")
         for k, v in ROUTES.items():
             if k in user.lower():
-                return json.dumps(v)
+                if k == "thanks!":                     # one route stays JSON: the old habit is still read
+                    return json.dumps(v)
+                return "\n".join([f"SKILL: {v.get('skill', 'documents')}", f"TARGET: {v.get('target') or 'NONE'}",
+                                  f"COUNT: {v.get('count') or 'NONE'}", f"DIFFICULTY: {v.get('difficulty', 'medium')}",
+                                  "LANGUAGE: English",
+                                  f"REPLY: {v['answer'] if v.get('can_answer') and v.get('answer') else 'NONE'}"])
         if "quiz me" in user.lower():
             return json.dumps({"can_answer": False, "skill": "question", "target": "osmosis", "count": 3})
         if user.strip().lower() in ("thanks", "thank you"):
@@ -104,12 +109,12 @@ def _reply(messages):
     if "Answer this multiple-choice question as an expert examiner" in system:
         CALLS.append("key_check")
         if KEY_DISAGREE["on"]:
-            return json.dumps({"answer": "none"})
+            return "ANSWER: none"
         for ln in user.splitlines():
             m = re.match(r"^([A-D])\. (.*)$", ln)
             if m and "high water potential to low" in m.group(2).lower():
-                return json.dumps({"answer": m.group(1)})
-        return json.dumps({"answer": "none"})
+                return f"ANSWER: {m.group(1)}"
+        return "ANSWER: none"
     if "You check a tutor's reply" in system:
         CALLS.append("review")
         REVIEW_SYSTEMS.append(system)
@@ -119,34 +124,35 @@ def _reply(messages):
         return "SUPPORTED: yes\nTAUGHT: yes\nNOTE: fine\nCORRECTED:\nNONE"
     if "A checker found these problems" in user:
         CALLS.append("revise")
-        return json.dumps({"covered": True, "used_sources": ["osmosis.md"],
-                           "answer": "Osmosis is water moving across a partially permeable membrane."})
+        return "COVERED: yes\nSUGGEST: none\nANSWER:\nOsmosis is water moving across a partially permeable membrane."
     if "a message a student just sent their tutor" in system:
         CALLS.append("memory")
         if "heavier objects fall faster" in user:
-            return json.dumps({"wrong": True, "belief": "Thinks heavier objects fall faster in a vacuum",
-                               "correction": "All objects fall at the same rate without air resistance."})
-        return json.dumps({"wrong": False, "belief": "", "correction": ""})
+            return ("WRONG: yes\nBELIEF: Thinks heavier objects fall faster in a vacuum\n"
+                    "CORRECTION: All objects fall at the same rate without air resistance.")
+        return "WRONG: no\nBELIEF: NONE\nCORRECTION: NONE"
     if "listing what it covers" in system:
         CALLS.append("syllabus")
-        return json.dumps({"topics": ["Osmosis and water potential", "Enzymes and catalysis",
-                                      "Active transport"]})
+        return "TOPIC: Osmosis and water potential\nTOPIC: Enzymes and catalysis\nTOPIC: Active transport"
     if "You name the MISUNDERSTANDING" in system:
         CALLS.append("diagnose")
-        return json.dumps({"diagnoses": [{"id": 1, "gap": "Thinks water moves from low to high water potential",
-                                          "why": "You have reversed the gradient: water moves down it."}]})
+        return ("ID: 1\nGAP: Thinks water moves from low to high water potential\n"
+                "WHY: You have reversed the gradient: water moves down it.")
+    if "A student just answered a quiz question correctly" in system:
+        CALLS.append("gap_credit")
+        return "DISPROVES: 0"
     if "Two sentences each describe a mistake" in system:
         CALLS.append("gap_match")
         return json.dumps({"same": [0]})
     if "You write study flashcards" in system:
         CALLS.append("flashcards")
         n = int(re.search(r"Write (\d+) flashcards", user).group(1))
-        return json.dumps({"cards": [{"front": f"Card {i}: which way does water move in osmosis?",
-                                      "back": "From high to low water potential."}
-                                     for i in range(min(n, 6))]})      # like a real model: fewer than asked
+        return "\n".join(f"FRONT: Card {i}: which way does water move in osmosis?\n"
+                         "BACK: From high to low water potential."
+                         for i in range(min(n, 6)))      # like a real model: fewer than asked
     if "re-teaching ONE idea" in system:
         CALLS.append("explain")
-        return json.dumps({"explanation": "Water moves from high water potential to low, like a ball rolling downhill."})
+        return "Water moves from high water potential to low, like a ball rolling downhill."
     if "study coach writing the working notes" in system:
         CALLS.append("plan_notes")
         return json.dumps({"strategy": "Osmosis first: everything else leans on water potential.",
@@ -156,8 +162,7 @@ def _reply(messages):
         return json.dumps({"message": "We're starting with osmosis, because it unlocks the rest."})
     if "reviewing one student's mistakes from a single day" in system:
         CALLS.append("day_review")
-        return json.dumps({"areas": [{"topic": "Direction of osmosis", "why": "Reverses the gradient.",
-                                      "fix": "Draw the gradient before answering."}]})
+        return "TOPIC: Direction of osmosis\nWHY: Reverses the gradient.\nFIX: Draw the gradient before answering."
     if "A student has just shown a wrong idea" in system:
         CALLS.append("gap_same")
         if "spaceship" in user.lower():
@@ -168,29 +173,27 @@ def _reply(messages):
         return "NONE"
     if "checking a student's own revision notes" in system:
         CALLS.append("notes_check")
-        return json.dumps({"problems": [{"kind": "wrong", "where": "osmosis.md",
-                                         "says": "osmosis is the movement of solute",
-                                         "right": "osmosis is the movement of water",
-                                         "belief": "osmosis moves solute particles"}]})
+        return ("KIND: wrong\nWHERE: osmosis.md\nSAYS: osmosis is the movement of solute\n"
+                "RIGHT: osmosis is the movement of water\nBELIEF: osmosis moves solute particles")
     if "You are an exam author" in system:
         CALLS.append("quiz")
         QUIZ_USERS.append(user)
         n = int(re.search(r"Write (\d+)", user, re.I).group(1))
         asked = re.findall(r"^\d+\. (.+)$", user, re.M)   # a diagnostic lists its topics
-        return json.dumps({"questions": [
-            {"question": f"Question {i} about osmosis: water moves from?",
-             "options": ["A) High water potential to low", "Low to high", "It does not move", "Only up"],
-             "correct_index": 0, "explanation": "Water moves down its water potential gradient.",
-             "description": asked[i % len(asked)] if asked else "direction of osmosis"} for i in range(n)]})
+        return "\n\n".join(
+            f"QUESTION: Question {i} about osmosis: water moves from?\nA: A) High water potential to low\n"
+            f"B: Low to high\nC: It does not move\nD: Only up\nCORRECT: A\n"
+            f"EXPLANATION: Water moves down its water potential gradient.\n"
+            f"TESTS: {asked[i % len(asked)] if asked else 'direction of osmosis'}" for i in range(n))
     if "You choose which lines of a student's notes" in system:
         CALLS.append("pick")
         PICK_USERS.append(user)
         if PICK_MODE["mode"] == "empty":
-            return json.dumps({"keep": []})
+            return "KEEP: NONE"
         msg = set(w for w in re.findall(r"[a-z]{5,}", user.split("NUMBERED LINES:")[0].lower()))
         keep = [int(n) for n, line in re.findall(r"^(\d+)\. (.*)$", user, re.M)
                 if msg & set(re.findall(r"[a-z]{5,}", line.lower()))]
-        return json.dumps({"keep": keep[:3] + ["999"]})      # a number out of range is ignored
+        return "KEEP: " + ", ".join(str(k) for k in keep[:3] + [999])      # a number out of range is ignored
     if "You are Curieosity" in system:
         CALLS.append("tutor")
         TUTOR_SYSTEMS.append(system)
@@ -199,13 +202,16 @@ def _reply(messages):
             return json.dumps({"covered": False, "answer": "Your sources don't contain anything about "
                                "the World Cup. Did that land?", "used_sources": []})
         if "STUDY MATERIAL: none" in user:
-            return json.dumps({"covered": False, "answer": "", "used_sources": []})
-        names = re.findall(r"^\[([^\]]+)\]", user, re.M)
+            return "COVERED: no\nSUGGEST: none\nANSWER:\n"
         ans = "Osmosis is water moving across a partially permeable membrane."
         if "moons" in user.lower():
             ans += " Also, Jupiter has 95 MOONS."
-        # A small local model's habits: a fenced block with a trailing comma.
-        return "```json\n" + json.dumps({"covered": True, "used_sources": names[:1], "answer": ans})[:-1] + ",}\n```"
+        if "gradient operator" in user.lower():    # LaTeX, and a line of its own that starts "Answer:"
+            ans = ("Osmosis follows the water potential gradient, \\(\\nabla \\psi \\neq 0\\).\n"
+                   "Worked example:\nAnswer: water moves to the lower potential.")
+        if "old json habit" in user.lower():        # a small local model's habits: fenced JSON, trailing comma
+            return "```json\n" + json.dumps({"covered": True, "answer": ans})[:-1] + ",}\n```"
+        return f"COVERED: yes\nSUGGEST: none\nANSWER:\n{ans}"
     CALLS.append("other")
     return "{}"
 
@@ -556,7 +562,7 @@ out = oai.text("tutor", "large", [{"role": "user", "content": "hi"}], max_tokens
 check("an answer cut off at max_tokens is tried again with twice the room",
       [b["max_tokens"] for b in BODIES] == [500, 1000] and oai.trace[-1].get("first_try"))
 got = []
-raw = oai.json("tutor", "small", [{"role": "system", "content": "You are Curieosity"},
+raw = oai.text("tutor", "small", [{"role": "system", "content": "You are Curieosity"},
                                   {"role": "user", "content": "explain osmosis"}],
                max_tokens=500, stream=got.append)
 check("a streamed call arrives in pieces and adds up to the whole answer",
@@ -581,9 +587,12 @@ check("_might_assert: questions no, claims yes",
 
 REJECT_EXTRAS["on"] = True
 CALLS.clear()
+r6 = c.llm.json("quiz", "small", [{"role": "user", "content": "anything"}], max_tokens=200)
+check("a server that rejects JSON mode is retried without it", "rejected-extras" in CALLS and r6 is not None)
+CALLS.clear()
 r6 = c.ask("explain osmosis again")
-check("a server that rejects JSON mode is retried without it",
-      "rejected-extras" in CALLS and r6["answer"].startswith("Osmosis"))
+check("a question asks for no JSON mode at all (labelled lines need none)",
+      "rejected-extras" not in CALLS and r6["answer"].startswith("Osmosis"))
 REJECT_EXTRAS["on"] = False
 
 # ── quizzes ─────────────────────────────────────────────────────────────────
@@ -1024,11 +1033,19 @@ check("B4: Ctrl+D at a quiz answer stops the quiz (no answer, no gap)", _cli._pi
 check("B4: Ctrl+D at 'want a quiz? [y]' is a no", _cli._ask_input("y/n", "y", eof="n") == "n")
 check("B4: Ctrl+D in a menu goes back", _menu.pick(["a", "b"], keys="ab") is None)
 _bi.input = _real_in
-ps = [{"name": "chapter4.pdf", "page": "p.2"}, {"name": "chapter4.pdf", "page": "p.5"},
-      {"name": "notes.md", "page": ""}]
-check("B5: citations keep the pages, and only pages a passage really came from",
-      _tutor._cite(["chapter4.pdf p.5", "chapter4.pdf p.2", "chapter4.pdf p.9", "notes.md"], ps)
-      == ["chapter4.pdf p.2, p.5", "notes.md"])
+ps = [{"name": "chapter4.pdf", "page": "p.2", "text": "Osmosis moves water molecules across a partially "
+       "permeable membrane from high water potential to low water potential."},
+      {"name": "chapter4.pdf", "page": "p.5", "text": "Turgid plant cells: the vacuole swells and the cell wall "
+       "resists, so pressure builds and the cell becomes firm."},
+      {"name": "chapter4.pdf", "page": "p.9", "text": "Enzymes are biological catalysts with an active site."},
+      {"name": "notes.md", "page": "", "text": "Water potential is lowered by dissolving solutes in water."}]
+_ans = ("Water moves by osmosis across the partially permeable membrane, from high water potential to low "
+        "water potential. In the vacuole the water swells it against the cell wall, so the cell becomes turgid "
+        "and firm. Dissolving solutes lowers water potential.")
+check("B5: the code works out which files and pages an answer drew on (the model doesn't list them)",
+      _tutor.cite(_ans, ps) == ["chapter4.pdf p.2, p.5", "notes.md"])
+check("…a passage the answer never used isn't cited", "p.9" not in str(_tutor.cite(_ans, ps))
+      and _tutor.cite("Hello there! Good luck.", ps) == [])
 
 # ── the audit: B6–B11 ───────────────────────────────────────────────────────
 print("audit fixes 2")
@@ -1450,6 +1467,42 @@ _sid2 = c.store.new_session()
 c.store.add_message(_sid2, "assistant", "Osmosis moves water from high to low water potential.")
 c.ask("ok", _sid2)
 check("…but 'ok' with no offer before it isn't treated as a yes", not c.last_pipeline.get("accepted_offer"))
+# ── labelled lines instead of JSON ─────────────────────────────────────────
+from curieosity_core import fields as _fx  # noqa: E402
+_r = c.ask("osmosis and the gradient operator")
+check("the tutor's labelled reply keeps LaTeX and a line starting 'Answer:' intact",
+      r"\nabla \psi \neq 0" in _r["answer"] and "Answer: water moves to the lower potential." in _r["answer"])
+_r = c.ask("osmosis, old json habit")
+check("a tutor that answers in JSON anyway is still read", _r["answer"].startswith("Osmosis is water moving"))
+check("sources come from the code, not the model", _r["sources"] and "used_sources" not in
+      prompts.get("_CONVERSATION_SYSTEM_PROMPT"))
+_f = _fx.fields("COVERED: yes\nSUGGEST: quiz 5 hard\nANSWER:\nline one\nAnswer: x\nCOVERED: no", ["COVERED", "SUGGEST", "ANSWER"],
+                rest="ANSWER")
+check("fields: the last field runs to the end, labels inside it included",
+      _f == {"covered": "yes", "suggest": "quiz 5 hard", "answer": "line one\nAnswer: x\nCOVERED: no"})
+check("fields: bold labels, NONE and JSON all read",
+      _fx.fields("**SKILL:** documents\nTARGET: NONE", ["SKILL", "TARGET"]) == {"skill": "documents", "target": ""}
+      and _fx.fields('{"skill": "quiz", "count": 3}', ["SKILL", "COUNT"]) == {"skill": "quiz", "count": "3"})
+from curieosity_core.tutor import AnswerStream as _AS  # noqa: E402
+_got = []
+_st2 = _AS(lambda x: _got.append(x) if x else None)
+for _ch in "COVERED: yes\nSUGGEST: none\nANSWER:\nF = ma, so \\frac{F}{m}\nAnswer: done":
+    _st2(_ch)
+check("streaming starts right after ANSWER: and passes everything through as written",
+      "".join(_got) == "F = ma, so \\frac{F}{m}\nAnswer: done")
+from curieosity_core.quiz_items import _parse_quiz_questions as _pq  # noqa: E402
+_qs = _pq("QUESTION: Which way does water move?\nA: High to low water potential\nB: Low to high\n"
+          "C: It doesn't\nD: Up\nCORRECT: A\nEXPLANATION: Down its gradient, \\(\\nabla\\psi\\).\nTESTS: osmosis")
+check("quiz questions read from QUESTION / A–D / CORRECT blocks, LaTeX intact",
+      len(_qs) == 1 and _qs[0]["correct_index"] == 0 and len(_qs[0]["options"]) == 4
+      and "\\nabla" in _qs[0]["explanation"] and _qs[0]["description"] == "osmosis")
+check("…and the old JSON shape still reads", len(_pq('{"questions": [{"question": "Q?", "options": ["a", "b"], '
+                                                     '"correct_index": 1}]}')) == 1)
+CALLS.clear()
+_gid = c.store.add_misconception("Thinks water moves from low to high water potential", topic="osmosis")
+_got = _gm.matches(c, "Question: Which way does water move in osmosis?\nCorrect answer: high to low water potential",
+                   [c.store.misconception(_gid)])
+check("a right answer's credit is read from a DISPROVES line", "gap_credit" in CALLS and _got == [_gid])
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))

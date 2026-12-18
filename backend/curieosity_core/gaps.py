@@ -226,15 +226,16 @@ def matches(curieosity, about: str, candidates: list) -> list:
     strict = [g["id"] for g in proposed if _same_gap(g["description"], about, thresh=0.6)]
     listing = "\n".join(f"[{i}] {g['description'][:200]}" for i, g in enumerate(proposed))
     try:
-        v = curieosity.llm.json("gap_match", "small", [
+        v = curieosity.llm.fields("gap_match", "small", [
             {"role": "system", "content": prompts.get("_CLI_GAP_CREDIT")},
             {"role": "user", "content": f"{about[:600]}\n\nMisconceptions on record:\n{listing}"}],
-            max_tokens=250, temperature=0.0)
+            ["DISPROVES", "SAME"], max_tokens=250, temperature=0.0)
     except Exception:  # noqa: BLE001 — no model: err towards leaving gaps open
         return strict
-    same = v.get("same") if isinstance(v, dict) else None
-    if not isinstance(same, list):
+    if not v:
         return strict
+    from . import fields as fx
+    same = fx.numbers(v.get("disproves", v.get("same")))
     out = []
     for x in same:
         try:
@@ -267,15 +268,14 @@ def diagnose(curieosity, item: dict, chosen: str) -> dict:
          "your_answer": chosen, "correct_answer": item.get("answer", ""),
          "difficulty": item.get("difficulty", "")}
     try:
-        v = curieosity.llm.json("diagnose", "small", [
+        ds = curieosity.llm.blocks("diagnose", "small", [
             {"role": "system", "content": prompts.get("_DIAGNOSE_SYSTEM_PROMPT") + "\n\n"
              + prompts.get("_CLI_BELIEF_RULE")},
             {"role": "user", "content": "Questions they got wrong:\n" + json.dumps([q], ensure_ascii=False)}],
-            max_tokens=500, temperature=0.2)
+            ["ID", "GAP", "WHY"], "ID", max_tokens=500, temperature=0.2)
     except Exception:  # noqa: BLE001
         return fallback
-    ds = v.get("diagnoses") if isinstance(v, dict) else None
-    if not isinstance(ds, list) or not ds or not isinstance(ds[0], dict):
+    if not ds or not isinstance(ds[0], dict):
         return fallback
     gap = " ".join(str(ds[0].get("gap") or "").split())[:240]
     why = " ".join(str(ds[0].get("why") or "").split())[:700]
@@ -344,12 +344,12 @@ def review_day(curieosity, since: float) -> dict:
             wrong.append(f"- said in chat: {g['description'][:200]}")
     if not wrong:
         return {"mistakes": 0, "areas": []}
-    v = curieosity.llm.json("day_review", "small", [
+    got = curieosity.llm.blocks("day_review", "small", [
         {"role": "system", "content": prompts.get("_OVERNIGHT_SYSTEM")},
         {"role": "user", "content": "Today's mistakes:\n" + "\n".join(wrong[:60])}],
-        max_tokens=700, temperature=0.2)
+        ["TOPIC", "WHY", "FIX"], "TOPIC", max_tokens=700, temperature=0.2)
     areas = []
-    for a in (v.get("areas") if isinstance(v, dict) else None) or []:
+    for a in got:
         if isinstance(a, dict) and str(a.get("topic") or "").strip():
             areas.append({k: " ".join(str(a.get(k) or "").split())[:240] for k in ("topic", "why", "fix")})
     return {"mistakes": len(wrong), "areas": areas[:5]}
