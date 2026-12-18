@@ -163,7 +163,9 @@ def _plain_err(e) -> str:
     provider's own text (model names, token counts, organisation ids). /trace has that."""
     t = str(e).lower()
     if "daily limit" in t:
-        return "today's free allowance on your models is used up"
+        when = re.search(r"frees the next one in ([^;)]+)", str(e))
+        return ("today's free allowance on your models is used up"
+                + (f"; it starts coming back in {when.group(1).strip()}" if when else ""))
     if "rate limited" in t or "per minute" in t or "too big for this model" in t:
         return "the models are busy right now (the free per-minute allowance ran out, even after waiting)"
     if "refused" in t or "401" in t or "403" in t:
@@ -180,7 +182,7 @@ def _model_failed(e, what="that") -> None:
     """A failed model call, said kindly and once, with where the details are."""
     why = _plain_err(e)
     print(look.fg("pink", f"✗ Couldn't write {what}: ") + why + ".")
-    if "daily" in why:
+    if "today's free allowance" in why:
         print(dim("  A backup provider (" + _hint("curieosity setup", "/setup")
                   + " → Add a backup provider) answers when this happens."))
     elif "busy" in why:

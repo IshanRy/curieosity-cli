@@ -255,8 +255,8 @@ class LLM:
                 rec["max_tokens"] = room
             self.emit(kind="start", agent=agent, provider=name, model=model, in_tokens=rec["in_tokens"])
             out = usage = None
-            trims = 0
-            for attempt in range(MAX_RATE_RETRIES + MAX_TRIMS + 1):
+            trims = flaky = 0
+            for attempt in range(MAX_RATE_RETRIES + MAX_TRIMS + SERVER_RETRIES + 1):
                 try:
                     out, usage = self._once(p, model, sent, json_mode, room, temperature,
                                             self._streamer(stream))
@@ -265,6 +265,18 @@ class LLM:
                     # Bigger than the model's whole per-minute allowance (Groq's 413, or a 429
                     # that says so): it can never be sent as is. Remember the limit, cut the
                     # history and the notes down to fit, and send it again.
+                    # A 503 or a dropped connection is usually gone a moment later: back off and
+                    # try the same model again before moving on (three in a row used to fail the
+                    # whole turn within a second).
+                    if e.server_error and flaky < SERVER_RETRIES:
+                        flaky += 1
+                        if stream is not None:
+                            _safe(stream, None)
+                        pause = SERVER_BACKOFF * (2 ** (flaky - 1))
+                        self.emit(kind="wait", agent=agent, provider=name, seconds=int(pause + 0.99),
+                                  reason=f"{e} — trying again", detail="")
+                        time.sleep(pause)
+                        continue
                     if e.out_limit and room > e.out_limit * 0.9 and trims < MAX_TRIMS:
                         trims += 1
                         room = self._out_cap[(name, model)] = int(e.out_limit * 0.9)
@@ -281,7 +293,7 @@ class LLM:
                     # out, visibly, and try the same call again. A prompt bigger than the
                     # model's whole per-minute allowance can never fit, so never wait for that.
                     if (e.wait and e.wait <= (SHORT_WAIT if more else MAX_RATE_WAIT) and not e.never_fits
-                            and attempt - trims < MAX_RATE_RETRIES and not _only):
+                            and attempt - trims - flaky < MAX_RATE_RETRIES and not _only):
                         self._wait(agent, name, e)
                         continue
                     if stream is not None:
@@ -292,7 +304,7 @@ class LLM:
                               ms=rec["ms"], error=str(e), detail=e.detail)
                     errors.append(f"{name} · {model}: {e}" + (f" ({e.detail})" if e.detail else ""))
                     # skipped for another model, not waited for yet: maybe worth one wait at the end
-                    if (not e.never_fits and attempt == trims
+                    if (not e.never_fits and attempt == trims + flaky
                             and e.pause_why in ("per-minute limit reached", "rate limited")):
                         waits.append((e.wait or 20.0, name, model, e))
                     if e.cool:
@@ -510,14 +522,15 @@ class LLM:
                                     "   (`ollama list` shows what you have)")
                     raise _Skip(f"model {model!r} not found ({code})")
                 raise _Skip(f"HTTP {code}" + (f": {_provider_says(e.response)}" if _provider_says(e.response) else ""),
-                            cool=10 if code >= 500 else 0, pause_why="the server had an error")
+                            cool=10 if code >= 500 else 0, pause_why="the server had an error",
+                            server_error=code >= 500)
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 raise _Skip("not reachable — is it running?", cool=60, whole_provider=True,
                             pause_why="not reachable")
             except httpx.TimeoutException:
                 raise _Skip("timed out", cool=0)
             except httpx.TransportError as e:            # the connection dropped mid-answer
-                raise _Skip(f"connection dropped ({type(e).__name__})", cool=0)
+                raise _Skip(f"connection dropped ({type(e).__name__})", cool=0, server_error=True)
         raise _Skip("rejected the request")
 
     def _openai(self, p, model, messages, json_mode, max_tokens, temperature, extras, stream=None):
@@ -798,8 +811,9 @@ def _in(secs: float) -> str:
 
 class _Skip(Exception):
     def __init__(self, msg, cool=0, wait=0.0, detail="", never_fits=False, limit=0, asked=0,
-                 whole_provider=False, pause_why="", out_limit=0):
+                 whole_provider=False, pause_why="", out_limit=0, server_error=False):
         super().__init__(msg)
+        self.server_error = server_error  # a 5xx or a dropped connection: often gone a moment later
         self.out_limit = out_limit    # most output tokens one request may ask for (Groq's OTPM), 0 = n/a
         self.whole_provider = whole_provider  # the key or the server is the problem, not one model
         self.pause_why = pause_why    # how a later skip should say why it's paused
@@ -824,6 +838,10 @@ NOTES_FLOOR = 2400
 MAX_RATE_WAIT = 60
 SHORT_WAIT = 10         # a per-minute wait this short is waited out even when another model could answer
 MAX_RATE_RETRIES = 2
+# A server error (5xx) or dropped connection: the same model is tried again this often,
+# after SERVER_BACKOFF seconds, then twice that.
+SERVER_RETRIES = 2
+SERVER_BACKOFF = 1.5
 # A request too big for a model's whole allowance is trimmed and resent at most this often.
 MAX_TRIMS = 2
 

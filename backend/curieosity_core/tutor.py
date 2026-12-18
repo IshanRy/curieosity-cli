@@ -45,6 +45,11 @@ def _skip(step: str) -> bool:
 # skill -> (what builds it, how many by default)
 PRACTICE = {"question": ("quiz", 1), "quiz": ("quiz", 5), "test": ("quiz", 10),
             "flashcards": ("flashcards", 10)}
+# Practice is started only when the message asks for it. The router (a small model) has sent
+# a bare "why?" after an explanation to the quiz generator; a guess like that teaches instead.
+_ASKS_PRACTICE = re.compile(
+    r"\b(quiz|quizz|test|exam|question|questions|flash ?cards?|cards|practi[cs]e|drill|revise|revision|"
+    r"check (?:me|my|if i|whether i)|ask me|mcqs?|multiple.choice|try one|another one|one more)\b", re.I)
 SKILL_ADDENDA = {"math": "_CLI_SKILL_MATH", "diagram": "_CLI_SKILL_DIAGRAM",
                  "explain_mistake": "_CLI_SKILL_MISTAKE"}
 ROUTER_ANSWER_MAX = 220     # a router reply longer than this is teaching, not a hello
@@ -142,6 +147,22 @@ def route_reply(raw) -> dict:
             "target": f.get("target") or "", "count": fx.number(f.get("count"), 0),
             "difficulty": str(f.get("difficulty") or "").strip().lower(), "language": f.get("language") or "",
             "can_answer": bool(str(reply or "").strip()), "answer": str(reply or "").strip()}
+
+
+_CHATTER = re.compile(r"^\s*(sure|certainly|of course|absolutely|okay|ok|great|here(?:'s| is| are)|i(?:'d| would) be happy"
+                      r"|happy to help|let me)\b[^\n]*\n*", re.I)
+
+
+def _usable_unlabelled(raw) -> str:
+    """A reply with no labels, kept only if it is a real explanation once any chatty opening
+    line is taken off: some local models never use labels but do teach. Else ""."""
+    text = _strip_reasoning(str(raw or "")).strip()
+    while True:
+        cut = _CHATTER.sub("", text, count=1).strip()
+        if cut == text:
+            break
+        text = cut
+    return text if len(text) >= 250 and len(retrieve.content_words(text)) >= 25 else ""
 
 
 def tutor_reply(raw) -> dict:
@@ -430,17 +451,29 @@ class Curieosity:
         pl = self.last_pipeline = {"history_turns": len(turns), "gaps_given": state}
 
         # 1. Route ──────────────────────────────────────────────────────────
-        route = route_reply(self.llm.text("router", "small", [
+        router_msgs = [
             {"role": "system", "content": _P("_ROUTER_SYSTEM_PROMPT")
              + (f"\n\nSTUDENT STATE (context for your decision — never repeat it back):\n{state}"
                 if state else "")},
-            *turns, {"role": "user", "content": message}], max_tokens=500, temperature=0.0))
+            *turns, {"role": "user", "content": message}]
+        raw_route = self.llm.text("router", "small", router_msgs, max_tokens=500, temperature=0.0)
+        route = route_reply(raw_route)
+        if not route and str(raw_route or "").strip():
+            # Unreadable: asked once more, rather than guessing with no subject at all.
+            route = route_reply(self.llm.text("router", "small", router_msgs + [
+                {"role": "assistant", "content": str(raw_route)[:800]},
+                {"role": "user", "content": "That wasn't in the format asked for. Send only the labelled "
+                                            "lines (SKILL, TARGET, COUNT, DIFFICULTY, LANGUAGE, REPLY)."}],
+                max_tokens=300, temperature=0.0))
         pl["route"] = route or "(router gave nothing readable — fell back to 'documents')"
         skill = str(route.get("skill") or "documents").strip().lower()
         language = self.cfg.get("language") or str(route.get("language") or "")
         target = str(route.get("target") or "").strip()
         router_answer = str(route.get("answer") or "").strip() if route.get("can_answer") else ""
         count = _int(route.get("count"))
+        if skill in PRACTICE and not _ASKS_PRACTICE.search(message):
+            pl["practice_overruled"] = f"router said {skill!r}, but the message doesn't ask for practice"
+            skill = "documents"
         # "ok" to "Want me to go through the basics?" is a yes: teach it. The router (a small
         # model) reads it as a pleasantry, even calls it off_topic, and answers it itself with
         # "Sure! What would you like to focus on?" — so the lesson never came.
@@ -518,7 +551,10 @@ class Curieosity:
         # 2. Find ──────────────────────────────────────────────────────────
         # A short follow-up borrows words to search with: from the recalled turn when
         # recall found one (it matched better than anything recent), else the last question.
-        query = self._search_query(message, target, recalled_user or last_user)
+        # A short follow-up ("and the other one?", "why?") means the exchange just before it;
+        # recall's older turn is only borrowed when the message itself has words to match.
+        short = len(retrieve.content_words(message)) < 3
+        query = self._search_query(message, target, last_user if short else (recalled_user or last_user))
         if _OVERVIEW.search(message) or not retrieve.content_words(query):
             passages = retrieve.overview(self.store, k=6)
             pl["search_mode"] = "overview: the opening passage of each file"
@@ -592,6 +628,25 @@ class Curieosity:
         raw = self.llm.text("tutor", "large", tutor_msgs, max_tokens=1600, temperature=0.4, stream=live,
                             compact=compact)
         obj = tutor_reply(raw)
+        if not obj["labelled"] and str(raw or "").strip():
+            # Off format ("Sure! Here is some helpful information…"): never shown as it is.
+            # Asked once more, plainly; if it still won't, only a real explanation is kept.
+            pl["off_format"] = str(raw)[:400]
+            if live:
+                live.reset()
+            again = self.llm.text("tutor", "large", tutor_msgs + [
+                {"role": "assistant", "content": str(raw)[:1500]},
+                {"role": "user", "content": "That reply wasn't in the format asked for. Send it again as "
+                                            "the three labelled lines, COVERED, SUGGEST and ANSWER, and nothing "
+                                            "else. The ANSWER is the teaching itself, not an introduction to it."}],
+                max_tokens=1600, temperature=0.2, stream=live, compact=compact)
+            obj = tutor_reply(again)
+            if not obj["labelled"]:
+                obj["answer"] = _usable_unlabelled(again) or _usable_unlabelled(raw)
+                if not obj["answer"]:
+                    pl["ended_at"] = "the tutor's reply was off format twice: not shown"
+                    return {"answer": "", "error": "the model's reply wasn't usable (off format)",
+                            "skill": skill, "sources": [], "discard_stream": bool(live and live.text)}
         pl["tutor_parsed"] = obj["labelled"]
         answer = str(obj.get("answer") or "").strip()
         pl["tutor_answer"] = answer

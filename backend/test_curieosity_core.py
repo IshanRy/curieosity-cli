@@ -38,7 +38,8 @@ FAILS = []
 KEY_DISAGREE = {"on": False}
 KEYS_MODE = {"mode": "agree"}       # the quiz key checker: agree | reject_first | down (unreadable)
 QUIZ_BUSY = {"on": False}           # the quiz writer's requests are rate limited
-BUSY, WAIT_S = {}, {}               # model -> 429s still to send, and the wait each asks for
+BUSY, WAIT_S = {}, {}
+FLAKY = {}                          # model -> 503s still to send               # model -> 429s still to send, and the wait each asks for
 
 
 def check(name, cond):
@@ -91,6 +92,12 @@ def _reply(messages):
         return "A velocity-time graph: velocity rises steadily, then stays constant."
     if "ROUTER" in system[:200]:
         CALLS.append("router")
+        if user.strip().lower().startswith("why?"):    # what a real router did after an explanation
+            return "SKILL: question\nTARGET: osmosis\nCOUNT: 1\nDIFFICULTY: medium\nLANGUAGE: English\nREPLY: NONE"
+        if "garbled router" in json.dumps(messages).lower():   # a router that ignores its format, once
+            if "wasn't in the format" not in json.dumps(messages):
+                return "I think the student wants to learn about osmosis."
+            return "SKILL: documents\nTARGET: osmosis\nCOUNT: NONE\nDIFFICULTY: medium\nLANGUAGE: English\nREPLY: NONE"
         if user.strip().lower() == "ok":               # what a real router did with "ok" to an offer
             return ("SKILL: off_topic\nTARGET: NONE\nCOUNT: NONE\nDIFFICULTY: easy\nLANGUAGE: English\n"
                     "REPLY: Sure thing! What specific part would you like to focus on next?")
@@ -226,6 +233,10 @@ def _reply(messages):
                                "the World Cup. Did that land?", "used_sources": []})
         if "STUDY MATERIAL: none" in user:
             return "COVERED: no\nSUGGEST: none\nANSWER:\n"
+        if "chatter twice" in json.dumps(messages).lower():
+            return "Sure! Here is some helpful information about that."
+        if "chatter once" in user.lower() and "wasn't in the format" not in user:
+            return "Sure! Here is some helpful information about that."
         ans = "Osmosis is water moving across a partially permeable membrane."
         if "moons" in user.lower():
             ans += " Also, Jupiter has 95 MOONS."
@@ -307,6 +318,9 @@ class Fake(BaseHTTPRequestHandler):
                     f"Rate limit reached for model `{body['model']}` in organization `o` service tier `on_demand` "
                     "on tokens per minute (TPM): Limit 8000, Used 4374, Requested 5042. "
                     f"Please try again in {WAIT_S.get(body['model'], 15)}s.")}})
+            if FLAKY.get(body.get("model"), 0) > 0:     # a server having a bad second
+                FLAKY[body["model"]] -= 1
+                return self._send(503, {"error": {"message": "Service Unavailable"}})
             if body.get("model") == "otpm" and body.get("max_tokens", 0) > 2000:
                 return self._send(429, {"error": {"message": (
                     "Request too large for model `otpm` in organization `org_secret` service tier `on_demand` on "
@@ -618,6 +632,20 @@ check("a question asks for no JSON mode at all (labelled lines need none)",
       "rejected-extras" not in CALLS and r6["answer"].startswith("Osmosis"))
 REJECT_EXTRAS["on"] = False
 
+_s = c.ask("explain osmosis")["session_id"]
+r = c.ask("why?", _s)
+check("'why?' after an explanation is taught, not turned into a quiz (the router's guess is overruled)",
+      not r.get("action") and r["answer"] and c.last_pipeline.get("practice_overruled"))
+r = c.ask("garbled router")
+check("a router reply off format is asked for again, and its subject used",
+      c.last_pipeline["route"].get("target") == "osmosis")
+r = c.ask("osmosis, chatter twice")
+check("a tutor reply off format twice is never shown; a plain error instead",
+      not r["answer"] and r.get("error") and "Sure!" not in str(r.get("answer")))
+r = c.ask("osmosis, chatter once")
+check("a tutor reply off format once is asked for again, and the proper one is used",
+      r["answer"].startswith("Osmosis") and "Sure!" not in r["answer"])
+
 # ── quizzes ─────────────────────────────────────────────────────────────────
 print("quiz")
 q = quiz.generate(c, "osmosis", n=3)
@@ -751,6 +779,17 @@ check("a big allowance keeps the full prompt and everything else",
       BODIES[-1]["messages"][0]["content"] != "COMPACT" and len(BODIES[-1]["messages"]) == len(_msgs))
 check("Groq's free-tier allowance is known before the first request",
       LLM({"providers": [config.provider("groq", key="x")]})._cap.get(("groq", "openai/gpt-oss-120b")) == 8000)
+
+FLAKY["flaky"] = 2
+fl = LLM({"providers": [config.provider("lmstudio", base_url=f"http://127.0.0.1:{PORT}/v1",
+                                        small="flaky", large="flaky")]})
+_slept = []
+_real_sleep = prov.time.sleep
+prov.time.sleep = lambda x: _slept.append(x)
+out = fl.text("tutor", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
+prov.time.sleep = _real_sleep
+check("two 503s in a row: backs off (1.5s, 3s) and the same model answers, instead of failing the turn",
+      bool(out) and _slept[:2] == [1.5, 3.0] and FLAKY["flaky"] == 0)
 
 BUSY.update({"busy1": 1, "busy2": 1})
 WAIT_S.update({"busy1": 15, "busy2": 12})
