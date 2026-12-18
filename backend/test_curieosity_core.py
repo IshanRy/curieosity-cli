@@ -88,6 +88,9 @@ def _reply(messages):
         return "A velocity-time graph: velocity rises steadily, then stays constant."
     if "ROUTER" in system[:200]:
         CALLS.append("router")
+        if user.strip().lower() == "ok":               # what a real router did with "ok" to an offer
+            return json.dumps({"can_answer": True, "skill": "off_topic",
+                               "answer": "Sure thing! What specific part would you like to focus on next?"})
         for k, v in ROUTES.items():
             if k in user.lower():
                 return json.dumps(v)
@@ -1375,6 +1378,19 @@ check("the cut never lands inside an unfinished formula",
       and _tm.safe_cut("cost $ 5 and") == len("cost $ 5 and")
       and _tm.safe_cut(r"so $v = \sqrt{2as}$") == len(r"so $v = \sqrt{2as}$")
       and _tm.safe_cut(r"x = \frac{1}{2}") == len(r"x = \frac{1}{2}") and _tm.safe_cut(r"a \fra") == 2)
+# ── "ok" to an offer is a yes, not small talk ─────────────────────────────
+_sid = c.store.new_session()
+c.store.add_message(_sid, "user", "I don't really get osmosis")
+c.store.add_message(_sid, "assistant", "Osmosis is about water moving across a membrane. "
+                                       "Want me to go through how water potential decides the direction?")
+_r = c.ask("ok", _sid)
+check("'ok' after the tutor offered something gets the lesson, not the router's question back",
+      "What specific part" not in (_r.get("answer") or "") and c.last_pipeline.get("accepted_offer")
+      and "water potential" in str(c.last_pipeline.get("search_query", "")))
+_sid2 = c.store.new_session()
+c.store.add_message(_sid2, "assistant", "Osmosis moves water from high to low water potential.")
+c.ask("ok", _sid2)
+check("…but 'ok' with no offer before it isn't treated as a yes", not c.last_pipeline.get("accepted_offer"))
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + "; ".join(FAILS))

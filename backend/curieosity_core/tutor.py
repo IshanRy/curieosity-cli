@@ -57,6 +57,33 @@ _SOCIAL = re.compile(
     r"who are you|what are you|what can you do|how are you|help|"
     r"(?:please )?(?:answer|reply|respond|talk|speak|write)(?: to me)? in [a-z]+(?: from now on)?|"
     r"(?:be )?(?:more )?(?:brief|shorter|concise)(?: please)?)\W*)+", re.I)
+# "ok", "yes please", "sure, go on": a yes. Said right after the tutor offered something, it
+# means "do that" — not a pleasantry for the router to answer by itself.
+_YES_WORD = r"(?:yes|yeah|yep|yup|ye|ya|y|sure|ok(?:ay)?|k|alright|all right|go on|go ahead|go for it|do it|" \
+            r"sounds good|definitely|of course|why not|continue|carry on|ready|i'?m ready|let'?s go|let'?s do it|" \
+            r"let'?s start|let'?s|sure thing|absolutely|please do|yes pls)"
+_AFFIRM = re.compile(r"(?:\W*(?:" + _YES_WORD[3:-1] + r"|please|pls|plz|thanks?|thank you|great|cool|perfect|nice)\W*)+",
+                     re.I)
+_YES = re.compile(r"\b" + _YES_WORD + r"\b", re.I)
+
+
+def _offer_in(reply: str) -> str:
+    """The question the tutor ended its last reply with ("Want me to go through the basics?"), or ""."""
+    tail = str(reply or "").strip()[-400:]
+    if not tail.endswith("?"):
+        return ""
+    parts = re.split(r"(?<=[.!?])\s+", tail)
+    return parts[-1].strip() if parts else ""
+
+
+def accepts_offer(message: str, last_reply: str) -> str:
+    """The offer `message` says yes to, or "" (not a plain yes, or nothing was offered)."""
+    m = str(message or "").strip()
+    if len(m) > 40 or not _AFFIRM.fullmatch(m) or not _YES.search(m):
+        return ""
+    return _offer_in(last_reply)
+
+
 _GAPS_INTENT = re.compile(
     r"\b(what i (keep )?(get|got|getting) wrong|my (mistakes|gaps|weak (spots|points|areas)|misconceptions|"
     r"wrong answers)|things i (get|got|keep getting) wrong|where i('?m| am) weak|i keep (getting|messing))", re.I)
@@ -327,6 +354,17 @@ class Curieosity:
         target = str(route.get("target") or "").strip()
         router_answer = str(route.get("answer") or "").strip() if route.get("can_answer") else ""
         count = _int(route.get("count"))
+        # "ok" to "Want me to go through the basics?" is a yes: teach it. The router (a small
+        # model) reads it as a pleasantry, even calls it off_topic, and answers it itself with
+        # "Sure! What would you like to focus on?" — so the lesson never came.
+        last_reply = next((t["content"] for t in reversed(turns) if t["role"] == "assistant"), "")
+        accepted = accepts_offer(message, last_reply)
+        if accepted:
+            pl["accepted_offer"] = accepted
+            router_answer = ""
+            if skill not in PRACTICE:
+                skill = "documents"
+            target = target if target and skill in PRACTICE else (target + " " + accepted).strip()
 
         # The router (a small model with no notes) may only answer what needs no
         # subject facts: hello, thanks, "answer in French", or one clarifying
@@ -452,6 +490,9 @@ class Curieosity:
             parts.append(earlier)
         if target and target.lower() not in message.lower():
             parts.append(f"WHAT THIS MESSAGE IS ABOUT (resolved from the conversation): {target}")
+        if accepted:
+            parts.append(f"THE STUDENT SAID YES TO WHAT YOU OFFERED AT THE END OF YOUR LAST REPLY: \"{accepted}\" "
+                         "— do exactly that now. Don't ask again whether they want it.")
         parts.append(f"THE STUDENT'S MESSAGE:\n{message}")
         tutor_msgs = [{"role": "system", "content": system}, *turns,
                       {"role": "user", "content": "\n\n".join(parts)}]
