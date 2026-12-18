@@ -149,15 +149,10 @@ def _exam_date():
         s = ask("  exam date, YYYY-MM-DD (Enter if there isn't one)").strip()
         if not s:
             return None
-        try:
-            d = _dt.date.fromisoformat(s)
-        except ValueError:
-            print("  that isn't a date like 2027-05-12")
-            continue
-        if d <= _dt.date.today():
-            print("  that's not in the future")
-            continue
-        return s
+        try:                           # the same rules as `curieosity plan --exam`
+            return planner.check_inputs(s)
+        except planner.PlanError as e:
+            print("  " + str(e))
 
 
 def _minutes():

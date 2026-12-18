@@ -1393,13 +1393,19 @@ def cmd_plan(a):
             return
         if plan is not None:
             planner.refresh(c, nb, plan)     # quizzes taken since it was built count too
+            if plan.get("changed") and verb in ("show", "today"):
+                # New results: the plan is rebuilt around them (ticked blocks stay ticked),
+                # rather than shown as it was with a hint that it's out of date.
+                n = len(plan["changed"])
+                try:
+                    plan = planner.build(c, nb, exam=plan.get("exam_date"), days=plan.get("days") or 14,
+                                         minutes=plan.get("daily_minutes") or 60, notes=not a.no_notes)
+                    plan, done, row = planner.current(c, nb)
+                    print(dim(f"rebuilt around your latest quiz results ({n} topic{'s' if n != 1 else ''} changed)"))
+                except planner.PlanError:
+                    pass                          # e.g. the exam is now too close: keep the plan as it is
         if verb == "show":
             _show_plan(plan, done, days_ahead=a.days_ahead)
-            if plan.get("changed"):
-                print(dim(f"  Your quiz results on {len(plan['changed'])} topic"
-                          f"{'s' if len(plan['changed']) != 1 else ''} changed since this plan was made. "
-                          + ("/plan new" if _IN_CHAT else "curieosity plan new")
-                          + " rebuilds it around them."))
             return
         if verb == "today":
             todo = _today_blocks(plan, done)
@@ -1422,11 +1428,16 @@ def cmd_plan(a):
                 return
             picks = range(1, len(todo) + 1) if rest.strip() in ("", "all") else \
                 [int(x) for x in rest.replace(",", " ").split() if x.isdigit()]
+            bad = [i for i in picks if not 1 <= i <= len(todo)]
+            if bad or not picks:
+                print(red(f"There's no block {', '.join(map(str, bad)) or rest.strip()!s} today")
+                      + dim(f" — today has {len(todo)}: " + _hint("curieosity plan today", "/plan today")
+                            + " lists them."))
+                return 1
             for i in picks:
-                if 1 <= i <= len(todo):
-                    day, b = todo[i - 1]
-                    done.append(planner.block_key(day, b))
-                    print(green("  ✓ ") + f"{b['activity']} {b['topic']}")
+                day, b = todo[i - 1]
+                done.append(planner.block_key(day, b))
+                print(green("  ✓ ") + f"{b['activity']} {b['topic']}")
             c.store.set_plan_done(row["id"], done)
             planner.write_markdown(nb, plan, done)
             return
@@ -1440,11 +1451,18 @@ def cmd_plan(a):
         sys.exit("curieosity plan [show | new | today | done <n> | drop <topic>]")
     except planner.PlanError as e:
         print(red(str(e)))
+        return 1
     except NoModel as e:
-        print(red(f"No model answered: {e}"))
+        _model_failed(e, "the plan")
+        return 1
 
 
 def cmd_diagnostic(a):
+    try:                      # a bad date is said now, not after ten questions
+        planner.check_inputs(a.exam, a.days, a.minutes)
+    except planner.PlanError as e:
+        print(red(str(e)))
+        return 1
     c = _curieosity()
     nb = _notebook(c)
     _watch(c, a.quiet)
@@ -1452,13 +1470,17 @@ def cmd_diagnostic(a):
     q = _quiz(c, "", 0, "medium", a.debug, make=lambda: planner.diagnostic(c, nb, per_topic=a.per_topic),
               kind="diagnostic")
     if not q:
-        return
+        return 1
     print(dim("\nrebuilding your study plan from that…"))
     try:
         plan = planner.build(c, nb, exam=a.exam, days=a.days, minutes=a.minutes)
         _show_plan(plan, planner.current(c, nb)[1], fresh=True)
-    except (planner.PlanError, NoModel) as e:
+    except planner.PlanError as e:
         print(red(str(e)))
+        return 1
+    except NoModel as e:
+        _model_failed(e, "the plan")
+        return 1
 
 
 # ── flashcards ──────────────────────────────────────────────────────────────

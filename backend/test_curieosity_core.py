@@ -949,6 +949,20 @@ check("the tutor is told not to end on its own check-in",
       and "The app asks \"Did that land?\" itself" in _pr.get("_READABILITY")
       and "NEVER end with \"did that land?\"" in _pr.get("_CONVERSATION_SYSTEM_PROMPT"))
 
+import datetime as _dtm  # noqa: E402
+for _args, _why in ((["--exam", "2020-01-01"], "isn't in the future"),
+                    (["--exam", (_dtm.date.today() + _dtm.timedelta(days=1)).isoformat()], "too soon"),
+                    (["--exam", "tomorrow"], "isn't a date"),
+                    (["--days", "0"], "1 to 60 days"), (["--minutes", "-5"], "between 10 and 360")):
+    _r = run("plan", "new", *_args)
+    check(f"plan refuses {' '.join(_args)} (and exits 1) instead of building something untrue",
+          _why in _r.stdout and _r.returncode == 1)
+_r = run("plan", "done", "99")
+check("plan done 99 says there's no such block, and exits 1", "no block 99" in _r.stdout and _r.returncode == 1)
+out = run("plan", "new").stdout
+check("a plan built from quizzes (no diagnostic taken) never says it was built from a diagnostic",
+      "Built from your diagnostic" not in out and "quiz results so far" in out)
+
 out = run("plan", "done", "1").stdout
 check("curieosity plan done ticks a block off", "✓" in out
       and "[x]" in open(os.path.join(bio, "generated", "Study plan.md")).read())
@@ -1453,8 +1467,8 @@ check("the diagnostic doesn't ask about a topic you dropped", "[Enzymes and cata
 _before = run("plan").stdout
 feed("quiz", "osmosis", "-n", "1", stdin="A\n")
 _after = run("plan").stdout
-check("a quiz taken after the plan was made shows in it", _before != _after
-      and "changed since this plan was made" in _after)
+check("a quiz taken after the plan was made shows in it: the plan is rebuilt around it", _before != _after
+      and "rebuilt around your latest quiz results" in _after)
 out = feed("flashcards", "osmosis", "-n", "20", "--no-review").stdout
 check("asking for more flashcards than come back says how many and why", "Only " in out and "of the 20" in out)
 # ── errors a student can read, exit codes, files it can't read ─────────────

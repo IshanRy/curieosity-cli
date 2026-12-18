@@ -222,8 +222,42 @@ def diagnostic(curieosity, nb, per_topic: int = 1, max_topics: int = 10) -> dict
 
 
 # ── 3 + 4. the plan ──────────────────────────────────────────────────────────
+def check_inputs(exam=None, days=14, minutes=60, today=None):
+    """Refuse what can't make a real plan, rather than quietly building something untrue
+    (a past exam date used to give "14 days to the exam"). -> exam as a date string, or None"""
+    today = today or date.today()
+    if exam:
+        try:
+            when = date.fromisoformat(str(exam).strip())
+        except ValueError:
+            raise PlanError(f"{exam!r} isn't a date. Write it like 2027-05-20.")
+        if when <= today:
+            raise PlanError(f"{when.isoformat()} isn't in the future, so there's nothing to plan towards. "
+                            "Give the date of an exam still to come.")
+        if (when - today).days < 2:
+            raise PlanError("Your exam is tomorrow: too soon for a plan. Revise your gaps tonight instead "
+                            "(curieosity quiz --gaps), and good luck.")
+        exam = when.isoformat()
+    if days is not None and not (1 <= int(days) <= 60):
+        raise PlanError(f"--days {days}: a plan runs for 1 to 60 days.")
+    if minutes is not None and not (10 <= int(minutes) <= 360):
+        raise PlanError(f"--minutes {minutes}: give between 10 and 360 minutes a day.")
+    return exam
+
+
+def _basis(curieosity, nb, ev) -> str:
+    """What the plan is honestly built from: "diagnostic" (one was taken), "quizzes" (results,
+    but no diagnostic), or "" (nothing yet)."""
+    if not ev:
+        return ""
+    took = curieosity.store._all("SELECT 1 FROM quizzes WHERE notebook_id IS ? AND kind = 'diagnostic' LIMIT 1",
+                                 (nb["id"],))
+    return "diagnostic" if took else "quizzes"
+
+
 def build(curieosity, nb, *, exam=None, days=14, minutes=60, notes=True) -> dict:
     """Build (or rebuild) this notebook's plan from its topics and your evidence."""
+    exam = check_inputs(exam, days, minutes)
     old = curieosity.store.plan(nb["id"])
     excluded = json.loads(old["excluded"]) if old else []
     topics = [t for t in syllabus(curieosity, nb) if t.lower() not in {x.lower() for x in excluded}]
@@ -242,6 +276,13 @@ def build(curieosity, nb, *, exam=None, days=14, minutes=60, notes=True) -> dict
                 r["mastery"] = 50.0
     plan = sp.build(rows, scope="exam" if exam else "normal", source=source, exam_date=exam,
                     days=days, daily_minutes=minutes, subject=nb["name"])
+    # study_plan calls any results "diagnostic" (that's what weights the topics); say what
+    # they really are: a plan built from quizzes never claims a diagnostic was taken.
+    plan["basis"] = basis = _basis(curieosity, nb, ev)
+    plan["evidence_answers"] = sum(e["answered"] for e in ev.values())
+    if basis == "quizzes":
+        plan["notes"] = str(plan.get("notes") or "").replace(
+            "Built from your diagnostic", f"Built from your quiz results so far ({plan['evidence_answers']} answers)")
     for t in plan["topics"]:
         e = ev.get(t["topic"])
         t["answered"] = e["answered"] if e else 0
@@ -257,6 +298,8 @@ def build(curieosity, nb, *, exam=None, days=14, minutes=60, notes=True) -> dict
             plan["kickoff"] = sp.kickoff(plan, _ask(curieosity))
         except Exception:  # noqa: BLE001
             plan["kickoff"] = sp.kickoff(plan, None)
+        if basis == "quizzes":
+            plan["kickoff"] = str(plan.get("kickoff") or "").replace("your diagnostic", "your quizzes so far")
     # Progress carries across a rebuild for blocks that still exist.
     done = json.loads(old["done"]) if old else []
     keys = {block_key(d, b) for d in plan["schedule"] for b in d["blocks"]}
