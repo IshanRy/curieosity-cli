@@ -48,6 +48,22 @@ Run `curieosity setup` again any time to switch provider, add a backup, change a
 web search. For scripts: `curieosity setup --provider groq --key …` (or set `GROQ_API_KEY`) skips
 the questions.
 
+## It teaches on its own
+
+Open `curieosity` and it asks one thing: **Start teaching?** Say yes and it works out the topics
+your notes teach and starts on the first one. No typing. After every explanation the app asks with
+buttons (arrow keys and Enter, or a number):
+
+- **Did that land?** ✗ Not really → **Would you like another explanation?** Yes re-teaches the same
+  idea a different way (new angle, analogy, worked example); no lets you move on, ask your own
+  question, or stop.
+- ✓ Yes → **Test your understanding, or move on?** A question is marked on the spot (a wrong answer
+  becomes a gap, and you can have it explained again); "next topic" starts the next lesson.
+
+A progress bar shows where you are in the notebook, and a summary card closes the lesson. Next time
+it picks up at the first topic that hasn't landed yet. `/teach` (or `curieosity teach`) starts a
+lesson any time, and the same "Did that land?" buttons come up after any explanation in chat.
+
 ## The easy way: just type `curieosity`
 
 `curieosity` on its own opens a home screen you drive with the arrow keys (or 1–9 to jump,
