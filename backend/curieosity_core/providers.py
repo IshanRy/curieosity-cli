@@ -293,7 +293,8 @@ class LLM:
                     # out, visibly, and try the same call again. A prompt bigger than the
                     # model's whole per-minute allowance can never fit, so never wait for that.
                     if (e.wait and e.wait <= (SHORT_WAIT if more else MAX_RATE_WAIT) and not e.never_fits
-                            and attempt - trims - flaky < MAX_RATE_RETRIES and not _only):
+                            and attempt - trims - flaky < MAX_RATE_RETRIES and not _only
+                            and agent not in NO_WAIT_AGENTS):
                         self._wait(agent, name, e)
                         continue
                     if stream is not None:
@@ -360,7 +361,7 @@ class LLM:
             return out
         # Every model was only out of its per-minute allowance: that comes back within the
         # minute, so wait for the soonest one (visibly) rather than fail what the student asked for.
-        if waits and not _only:
+        if waits and not _only and agent not in NO_WAIT_AGENTS:
             secs, name, model, e = min(waits, key=lambda w: w[0])
             if secs <= MAX_RATE_WAIT:
                 e.wait = secs
@@ -838,6 +839,10 @@ NOTES_FLOOR = 2400
 MAX_RATE_WAIT = 60
 SHORT_WAIT = 10         # a per-minute wait this short is waited out even when another model could answer
 MAX_RATE_RETRIES = 2
+# Book-keeping after a quiz answer (naming the mistake, matching it to a gap on record):
+# each has a safe fallback (kept as pending, filed new, left open), so they never sit out a
+# rate limit while the student waits. That wait was up to 77s after a quiz.
+NO_WAIT_AGENTS = {"diagnose", "gap_same", "gap_match"}
 # A server error (5xx) or dropped connection: the same model is tried again this often,
 # after SERVER_BACKOFF seconds, then twice that.
 SERVER_RETRIES = 2

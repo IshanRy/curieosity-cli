@@ -213,7 +213,7 @@ def _find_step(pl) -> dict:
     if pl.get("gaps_given"):
         secs.append(("Your gaps given to the tutor", "", pl["gaps_given"]))
     flags = [f for f in tracefile.pipeline_flags({"passages": ps}) if f]
-    return {"name": "find", "where": "your notes", "stats": f"{len(ps)} passages", "secs": "", "ok": bool(ps),
+    return {"name": "find", "where": "your notes", "stats": f"{len(ps)} passage{'s' if len(ps) != 1 else ''}", "secs": "", "ok": bool(ps),
             "flags": flags, "summary": _short(", ".join(dict.fromkeys(
                 f"{p.get('name')}" for p in ps)) or "nothing found", 80), "sections": secs}
 

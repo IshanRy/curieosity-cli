@@ -801,7 +801,15 @@ both._wait = lambda agent, name, e: WAITED.append((name, e.wait))
 out = both.text("quiz", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
 check("every model out of its per-minute allowance: wait for the soonest, then answer (not fail)",
       bool(out) and WAITED == [("lmstudio", 12)] and both.trace[-1]["model"] == "busy2")
+BUSY.update({"busy1": 1, "busy2": 1})
+WAITED.clear()
+try:
+    both.text("diagnose", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
+except NoModel:
+    pass
+check("naming a quiz mistake never sits out a rate limit (it's kept as pending instead)", WAITED == [])
 BUSY.update({"busy1": 9, "busy2": 9})
+WAITED.clear()
 try:
     both.text("quiz", "small", [{"role": "user", "content": "hi"}], max_tokens=50)
     check("still limited after the wait: it fails, once", False)
@@ -996,6 +1004,8 @@ for _args, _why in ((["--exam", "2020-01-01"], "isn't in the future"),
     _r = run("plan", "new", *_args)
     check(f"plan refuses {' '.join(_args)} (and exits 1) instead of building something untrue",
           _why in _r.stdout and _r.returncode == 1)
+_r = run("add", "/no/such/file.pdf")
+check("curieosity add of a file that isn't there exits 1", _r.returncode == 1)
 _r = run("plan", "done", "99")
 check("plan done 99 says there's no such block, and exits 1", "no block 99" in _r.stdout and _r.returncode == 1)
 out = run("plan", "new").stdout

@@ -110,7 +110,7 @@ def search(store: Store, llm, query: str, k: int = 6) -> list:
     if llm is not None and hasattr(llm, "emit"):
         files = sorted({b["row"]["name"] for b in best})
         llm.emit(kind="step", agent="find", ms=int((time.time() - t0) * 1000),
-                 detail=(f"{len(best)} passages from {len(files)} file{'s' if len(files) != 1 else ''}"
+                 detail=(f"{len(best)} passage{'s' if len(best) != 1 else ''} from {len(files)} file{'s' if len(files) != 1 else ''}"
                          if best else "nothing in this notebook matches")
                  + ("  · keywords + meaning" if used_meaning else "  · keywords"))
     return [{"id": b["row"]["id"], "name": b["row"]["name"], "page": b["row"].get("page") or "",

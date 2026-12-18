@@ -374,13 +374,14 @@ class AddView:
             self.out.write(look.fg("error", "✗ ") + f"{name}  " + look.fg("dim", str(e.get("error"))) + "\n")
         elif k == "linked":
             self.screen.erase()
-            self.out.write(look.fg("dim", "= ") + name + look.fg("dim", "  (already read in another notebook)") + "\n")
+            self.out.write(look.fg("dim", "= ") + name + look.fg("dim", f"  (the same file as {e['twin']}, already read)"
+                                                                   if e.get("twin") else "  (already read in another notebook)") + "\n")
         elif k == "removed":
             self.screen.erase()
             self.out.write(look.fg("dim", f"- {name}  gone from the folder, removed") + "\n")
         elif k == "figures":
             self.screen.erase()
-            self.out.write(look.fg("blue", "+ ") + f"{name}" + look.fg("dim", f"  {e['chunks']} more passages "
+            self.out.write(look.fg("blue", "+ ") + f"{name}" + look.fg("dim", f"  {e['chunks']} more passage{'s' if e['chunks'] != 1 else ''} "
                            "from its pictures (read now the rate limit's passed)") + "\n")
         elif k == "embedded":
             self.out.write(look.fg("dim", f"  embedded {e['chunks']} older passages for search by meaning") + "\n")

@@ -45,6 +45,7 @@ that needs one makes one for you.
 from __future__ import annotations
 
 import argparse
+import shutil
 import os
 import re
 import sys
@@ -72,6 +73,11 @@ green = lambda s: look.fg("blue", s)     # noqa: E731  (✓, done — blue, not 
 red = lambda s: look.fg("error", s)      # noqa: E731
 yellow = lambda s: look.fg("warn", s)    # noqa: E731
 pink = lambda s: look.fg("pink", s)      # noqa: E731
+
+
+def _n(count, word: str) -> str:
+    """"1 passage", "2 passages", "0 passages"."""
+    return f"{count} {word}{'' if count == 1 else 's'}"
 
 
 def _wrap(text, indent=""):
@@ -354,7 +360,7 @@ def cmd_doctor(a):
         print(f"  {p['name']:<10} small={p.get('small')} large={p.get('large')} "
               f"embed={p.get('embed') or '-'}  →  {llm.ping(p)}")
     st = Store()
-    print(bold("Notes  ") + f"{len(st.sources())} sources, {st.chunk_count()} passages  ({config.DB_PATH})")
+    print(bold("Notes  ") + f"{_n(len(st.sources()), 'source')}, {_n(st.chunk_count(), 'passage')}  ({config.DB_PATH})")
     nb = nbmod.current(cfg, st)
     print(bold("Notebook ") + (f"{nb['name']}  ({nb['path']})" if nb else "none open")
           + dim(f"   all notebooks live in {nbmod.root()}"))
@@ -414,9 +420,10 @@ def _show_event(e):
                   + (yellow(" — no vision model set up (`curieosity setup` with Gemini or Groq)") if bad and e.get("no_vision")
                      else yellow(f" — {bad} later (rate limit)") if bad else ""))
     elif k == "figures":
-        print(green("  + ") + name + dim(f"  {e['chunks']} more passages from its pictures"))
+        print(green("  + ") + name + dim(f"  {_n(e['chunks'], 'more passage')} from its pictures"))
     elif k == "linked":
-        print(green("  + ") + name + dim("  (already read in another notebook)"))
+        print(green("  + ") + name + dim(f"  (the same file as {e['twin']}, already read)" if e.get("twin")
+                                         else "  (already read in another notebook)"))
     elif k == "removed":
         print(dim(f"  - {name}  gone from the folder, removed"))
     elif k == "failed":
@@ -424,25 +431,40 @@ def _show_event(e):
     elif k == "skipped":
         print(yellow("  ! ") + f"{name}  " + dim(e.get("error", "skipped")))
     elif k == "embedded":
-        print(dim(f"  embedded {e['chunks']} older passages for search by meaning"))
+        print(dim(f"  embedded {_n(e['chunks'], 'older passage')} for search by meaning"))
 
 
 _WARNED = []
 
 
 def _embedder_warning(c):
-    """Say, once per command, when search by meaning is off because the local embedder can't load."""
+    """Say when search by meaning is off because the local embedder can't load: once a
+    week for the same reason (not on every command), with the fix for THAT reason."""
     if _WARNED:
         return
     _WARNED.append(1)
-    e = c.cfg.get("embedder") or {}
-    if (e.get("kind") if isinstance(e, dict) else e) not in (None, "", "local"):
+    if (c.llm._embedder().get("kind") or "local") != "local":     # what's in use, env included
         return
     why = c.llm.local_embed_status()
     if why == "ok" or c.llm.embed_model():
         return
+    cfg = config.load()
+    seen = cfg.get("embed_warned") or {}
+    if seen.get("why") == why and time.time() - float(seen.get("at") or 0) < 7 * 86400:
+        return
+    cfg["embed_warned"] = {"why": why, "at": time.time()}
+    config.save(cfg)
     print(yellow("Search by meaning is OFF — keywords only. ") + dim(f"The local embedder can't load: {why}."))
-    print(dim(f"  Fix: {sys.executable} -m pip install fastembed   (then run the same command again)"))
+    here, _, _ = _install_source()
+    if "isn't installed" in why and "onnxruntime" not in why:
+        fix = ("curieosity update   (reinstalls it with the embedder)" if here or shutil.which("uv")
+               else f"{sys.executable} -m pip install fastembed")
+    elif "onnxruntime" in why:
+        fix = (f"{sys.executable} -m pip install onnxruntime   (if there's no build for this Python, "
+               "reinstall with Python 3.12: curieosity update)")
+    else:
+        fix = "nothing to install: it tries again next time; curieosity doctor shows the details"
+    print(dim(f"  Fix: {fix}   (this note shows once a week)"))
 
 
 def _sync(c, nb):
@@ -541,7 +563,8 @@ def cmd_forget(a):
             print(dim("kept"))
             return 0
     n = c.store.forget_notebook(nb["id"])
-    print(f"Deleted {nb['name']}: {n['chats']} chats, {n['quizzes']} quizzes, {n['passages']} passages. Your gaps stay.")
+    print(f"Deleted {nb['name']}: {_n(n['chats'], 'chat')}, {_n(n['quizzes'], 'quiz').replace('quizs', 'quizzes')}, "
+          f"{_n(n['passages'], 'passage')}. Your gaps stay.")
 
 
 def cmd_notebooks(a):
@@ -589,7 +612,11 @@ def cmd_add(a):
             continue
         if why:
             print(red("  ✗ ") + f"{src}  {why}")
-    _sync(c, nb)
+            _FAILED[0] = True                 # a file that couldn't be added: exit 1, not 0
+    events = _sync(c, nb) or []
+    if any(e.get("kind") == "failed" and e.get("name") in {os.path.basename(p) for p in a.paths}
+           for e in events):
+        _FAILED[0] = True
 
 
 def cmd_sources(a):
@@ -611,7 +638,7 @@ def cmd_sources(a):
             return
         print(dim("No notebook open. Notes added before notebooks existed:"))
         for s in rows:
-            print(f"  {s['id']:>3}  {s['name']}  " + dim(f"{s['n_chunks']} passages, {s['n_embedded']} embedded"))
+            print(f"  {s['id']:>3}  {s['name']}  " + dim(f"{_n(s['n_chunks'], 'passage')}, {s['n_embedded']} embedded"))
         print(dim('\nThese aren\'t in any notebook. To study from notebooks: curieosity new "a name"'))
         return
     print(bold(nb["name"]) + dim(f"  {nb['path']}"))
@@ -622,7 +649,7 @@ def cmd_sources(a):
         if not f["source_id"]:
             print(f"  {f['rel_path']}  " + red("couldn't read it") + dim("  (change or replace the file to retry)"))
             continue
-        print(f"  {f['rel_path']}  " + dim(f"{f['n_chunks']} passages, {f['n_embedded']} embedded"))
+        print(f"  {f['rel_path']}  " + dim(f"{_n(f['n_chunks'], 'passage')}, {f['n_embedded']} embedded"))
     gen = os.path.join(nb["path"], config.GENERATED)
     made = sorted(x for x in os.listdir(gen) if not x.startswith(".")) if os.path.isdir(gen) else []
     if made:
@@ -1707,11 +1734,12 @@ def _web(c, query, add=0):
             page = web.read(c.cfg, r["url"])
         except web.WebError as e:
             print(red(f"  ✗ {e}"))
+            _FAILED[0] = True
             continue
         if nb is None:                       # no notebook: the old way, straight into the database
             res = library.add_text(c, f"{page['title']} [web]", page["text"], origin=page["url"])
             print((green("  + ") if res["status"] == "added" else dim("  = ")) + f"{page['title']}"
-                  + (f"  {res.get('chunks')} passages" if res["status"] == "added" else "  already added"))
+                  + (f"  {_n(res.get('chunks') or 0, 'passage')}" if res["status"] == "added" else "  already added"))
             continue
         # A notebook: the page becomes a Markdown file in its folder, like anything you drop in.
         fname = (nbmod._safe_name(page["title"])[:70] or "web page") + " [web].md"
@@ -2215,8 +2243,8 @@ def main(argv=None):
 
     if argv is None:
         argv = sys.argv[1:]
-    if not argv and menu.interactive():
-        return _app()                          # `curieosity` on its own: the prompt
+    if not argv and sys.stdin.isatty():
+        return _app()                          # `curieosity` on its own: the prompt (numbered menus in plain mode)
     s = sub.add_parser("check", help="read your notes for mistakes, and files that disagree")
     s.add_argument("topic", nargs="*", help="only the notes on this (default: the whole notebook)")
     s.add_argument("--quiet", action="store_true")
@@ -2242,7 +2270,9 @@ def main(argv=None):
         return 130
     finally:
         # Whatever ran, its model calls are kept for `curieosity trace` (turns save their own).
-        if _LAST is not None and a.cmd not in ("trace",):
+        # Not after uninstall: the data folder (and maybe the package itself) is gone by
+        # now, so writing a trace there ended every uninstall with a traceback.
+        if _LAST is not None and a.cmd not in ("trace", "uninstall"):
             from . import tracefile
             tracefile.save(_LAST.llm, a.cmd)
         if _LAST is not None and a.cmd not in ("trace", "uninstall", "look"):

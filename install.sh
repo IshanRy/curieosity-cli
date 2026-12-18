@@ -34,9 +34,13 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
   [ -f "$d/pyproject.toml" ] && [ -d "$d/.git" ] && HERE="$d"
 fi
 if [ -n "$HERE" ] && [ -z "${CURIEOSITY_REPO:-}" ]; then
-  git -C "$HERE" pull --ff-only -q 2>/dev/null || true      # up to date first (fine if offline)
+  # up to date first (fine if offline; a tag or detached checkout stays exactly where it is)
+  git -C "$HERE" symbolic-ref -q HEAD >/dev/null && { git -C "$HERE" pull --ff-only -q 2>/dev/null || true; }
   REPO="file://$HERE"
-  REF="${CURIEOSITY_REF:-$(git -C "$HERE" rev-parse --abbrev-ref HEAD)}"
+  # A branch by name; a tag or detached checkout has none ("HEAD"), so its exact commit.
+  BRANCH="$(git -C "$HERE" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ -z "$BRANCH" ] || [ "$BRANCH" = "HEAD" ]; then BRANCH="$(git -C "$HERE" rev-parse HEAD)"; fi
+  REF="${CURIEOSITY_REF:-$BRANCH}"
 else
   REPO="${CURIEOSITY_REPO:-https://github.com/IshanRy/curie-cli}"
   REF="${CURIEOSITY_REF:-main}"

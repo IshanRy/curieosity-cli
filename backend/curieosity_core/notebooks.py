@@ -322,7 +322,12 @@ def sync(curieosity, nb, on_event=None) -> list:
         if old and old["source_id"] and old["source_id"] != r["sid"]:
             store.drop_orphan(old["source_id"])
         kind = "updated" if old else ("added" if r["status"] == "new" else "linked")
-        emit({"kind": kind, "name": rel, "chunks": r.get("chunks"), "embedded": r.get("embedded", True),
+        twin = ""
+        if kind == "linked":            # the same bytes as a file already here, or in another notebook?
+            here = store._all("SELECT rel_path FROM notebook_files WHERE notebook_id = ? AND source_id = ? "
+                              "AND rel_path != ? LIMIT 1", (nb["id"], r["sid"], rel))
+            twin = here[0]["rel_path"] if here else ""
+        emit({"kind": kind, "name": rel, "chunks": r.get("chunks"), "twin": twin, "embedded": r.get("embedded", True),
               "secs": round(time.time() - t0, 1), "pictures": r.get("pictures", 0),
               "pictures_read": r.get("pictures_read", 0), "pictures_failed": r.get("pictures_failed", 0),
               "no_vision": r.get("no_vision", False)})
