@@ -5,16 +5,15 @@ Curieosity, the study tutor, in your terminal. It reads your notes, answers from
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/IshanRy/curie-cli/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/IshanRy/curieosity-cli/main/install.sh | bash
 ```
 
 That installs [uv](https://docs.astral.sh/uv) if you don't have it, which brings its own Python, so it doesn't matter what's on your machine. Then it installs Curieosity, with the local embedder, as a `curieosity` command (or `cu2`, for short). Read [`install.sh`](install.sh) first if you like; it's short. Run it again to update. `uv tool uninstall curieosity-cli` removes it (your notes in `~/Curieosity` stay).
 
-While the repository is private, that `curl` line answers 404 (GitHub only serves raw files of a
-public repo without a login). Install from a clone instead, which uses your own git login:
+Or install from a clone:
 
 ```bash
-git clone https://github.com/IshanRy/curie-cli ~/curieosity-src && bash ~/curieosity-src/install.sh
+git clone https://github.com/IshanRy/curieosity-cli ~/curieosity-src && bash ~/curieosity-src/install.sh
 ```
 
 After that, `curieosity update` gets the latest version and `curieosity uninstall` removes it: it
@@ -24,14 +23,14 @@ chats, quizzes, gaps, settings and API keys).
 Already have uv or pipx?
 
 ```bash
-uv tool install --python 3.12 "curieosity-cli[embed] @ git+https://github.com/IshanRy/curie-cli"
-pipx install "curieosity-cli[embed] @ git+https://github.com/IshanRy/curie-cli"
+uv tool install --python 3.12 "curieosity-cli[embed] @ git+https://github.com/IshanRy/curieosity-cli"
+pipx install "curieosity-cli[embed] @ git+https://github.com/IshanRy/curieosity-cli"
 ```
 
 Working on the code:
 
 ```bash
-git clone https://github.com/IshanRy/curie-cli && cd curie-cli
+git clone https://github.com/IshanRy/curieosity-cli && cd curieosity-cli
 uv tool install --editable --python 3.12 ".[embed]"   # `curieosity` now runs your working copy
 # or without uv:  python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[embed]"
 ```

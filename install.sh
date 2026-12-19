@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Install Curieosity, the study tutor for your terminal.
 #
-#   curl -fsSL https://raw.githubusercontent.com/IshanRy/curie-cli/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/IshanRy/curieosity-cli/main/install.sh | bash
 #
-# or, from a clone (the way while the repository is private; it uses your own git login):
+# or, from a clone:
 #
-#   git clone https://github.com/IshanRy/curie-cli ~/curieosity-src && bash ~/curieosity-src/install.sh
+#   git clone https://github.com/IshanRy/curieosity-cli ~/curieosity-src && bash ~/curieosity-src/install.sh
 #
 # Run from a clone, it installs that clone's branch (pulling first). Afterwards
 # `curieosity update` does this again, and `curieosity uninstall` removes it.
@@ -21,7 +21,7 @@
 # Your notes and settings live in ~/Curieosity and ~/.curieosity; this never touches them.
 #
 # Options (environment variables):
-#   CURIEOSITY_REPO    where to install from   (default: https://github.com/IshanRy/curie-cli)
+#   CURIEOSITY_REPO    where to install from   (default: https://github.com/IshanRy/curieosity-cli)
 #   CURIEOSITY_REF     branch, tag or commit   (default: main)
 #   CURIEOSITY_PYTHON  Python version for uv   (default: 3.12)
 # Update: curieosity update (or run this again).   Remove: curieosity uninstall
@@ -42,7 +42,7 @@ if [ -n "$HERE" ] && [ -z "${CURIEOSITY_REPO:-}" ]; then
   if [ -z "$BRANCH" ] || [ "$BRANCH" = "HEAD" ]; then BRANCH="$(git -C "$HERE" rev-parse HEAD)"; fi
   REF="${CURIEOSITY_REF:-$BRANCH}"
 else
-  REPO="${CURIEOSITY_REPO:-https://github.com/IshanRy/curie-cli}"
+  REPO="${CURIEOSITY_REPO:-https://github.com/IshanRy/curieosity-cli}"
   REF="${CURIEOSITY_REF:-main}"
 fi
 PY="${CURIEOSITY_PYTHON:-3.12}"

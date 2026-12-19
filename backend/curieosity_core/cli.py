@@ -270,7 +270,7 @@ def cmd_update(a):
     import shutil
     if not shutil.which("uv"):
         sys.exit("Can't tell how Curieosity was installed. Run install.sh again from your clone.")
-    repo = repo or "https://github.com/IshanRy/curie-cli"
+    repo = repo or "https://github.com/IshanRy/curieosity-cli"
     src = f"git+{repo}@{ref or 'main'}"
     print(dim(f"updating from {repo} @ {ref or 'main'}…"))
     rc = subprocess.call(["uv", "tool", "install", "--force", f"curieosity-cli[embed] @ {src}"])
