@@ -4,8 +4,7 @@ Three ways to run, picked once in `curieosity setup`:
 
   local  Models on this machine (Ollama, llama.cpp, LM Studio). No account,
          no keys, nothing leaves the computer except web search, if switched on.
-  keys   Your own API keys (Groq, Gemini, OpenAI, OpenRouter, or any
-         OpenAI-compatible endpoint). No account; keys stay on this machine.
+  keys   Your own API keys (Groq or OpenAI). No account; keys stay on this machine.
   cloud  Curieosity's hosted models, behind a Firebase sign-in. NOT BUILT YET:
          it needs a device-login page on the website. Choosing it says so.
 
@@ -19,8 +18,8 @@ an existing ~/Curie, from when this was called Curie, keeps being used):
   ~/Curieosity/<notebook>/            drop your files here; Curieosity reads them itself
   ~/Curieosity/<notebook>/generated/  what Curieosity makes for you: quizzes, as Markdown
 
-Keys can also come from the environment (GROQ_API_KEY, GEMINI_API_KEY,
-OPENAI_API_KEY, OPENROUTER_API_KEY, FIRECRAWL_API_KEY); the environment wins,
+Keys can also come from the environment (GROQ_API_KEY, OPENAI_API_KEY,
+FIRECRAWL_API_KEY); the environment wins,
 so a key never has to be written to disk at all.
 """
 from __future__ import annotations
@@ -115,23 +114,16 @@ PRESETS = {
         "spare": ["qwen/qwen3.8-27b"],
         "tpm": 8000,        # the free tier's tokens a minute per model (headers correct it on a paid key)
     },
-    "gemini": {
-        "kind": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "key_env": "GEMINI_API_KEY",
-        "small": "gemini-3.5-flash-lite", "large": "gemini-3.6-flash",
-        "embed": "gemini-embedding-001", "vision": "gemini-3.5-flash-lite",
-    },
     "openai": {
         "kind": "openai", "base_url": "https://api.openai.com/v1", "key_env": "OPENAI_API_KEY",
         "small": "gpt-5-mini", "large": "gpt-5", "embed": "text-embedding-3-small", "vision": "gpt-5-mini",
     },
-    "openrouter": {
-        "kind": "openai", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY",
-        "small": "openai/gpt-oss-20b", "large": "openai/gpt-oss-120b", "embed": "",
-    },
 }
 # Models a provider has retired -> what replaced them; saved setups are updated as they load.
 RETIRED = {"qwen/qwen3.6-27b": "qwen/qwen3.8-27b"}
+# Providers no longer offered: a saved setup that lists one has it taken out as it loads
+# (and is told once, by the CLI). Cloud keys are Groq and OpenAI only.
+DROPPED_PROVIDERS = ("gemini", "openrouter")
 
 LOCAL_PRESETS = ("ollama", "mlx", "llamacpp", "lmstudio")
 
@@ -170,13 +162,21 @@ def _merge(base: dict, over: dict) -> dict:
 def load() -> dict:
     try:
         with open(CONFIG_PATH, encoding="utf-8") as fh:
-            return _merge(DEFAULTS, json.load(fh))
+            cfg = _merge(DEFAULTS, json.load(fh))
     except FileNotFoundError:
         return copy.deepcopy(DEFAULTS)
+    gone = [p.get("name") for p in cfg.get("providers") or [] if p.get("name") in DROPPED_PROVIDERS]
+    if gone:
+        cfg["providers"] = [p for p in cfg["providers"] if p.get("name") not in DROPPED_PROVIDERS]
+        cfg["_dropped"] = gone
+        if not cfg["providers"]:
+            cfg["mode"] = ""                # nothing left: setup runs again
+    return cfg
 
 
 def save(cfg: dict) -> None:
     os.makedirs(HOME, exist_ok=True)
+    cfg = {k: v for k, v in cfg.items() if not k.startswith("_")}     # load-time notes stay in memory
     tmp = CONFIG_PATH + ".tmp"
     # Owner-only BEFORE anything is written: the file can hold API keys.
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)

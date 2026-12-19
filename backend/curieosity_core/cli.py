@@ -107,6 +107,13 @@ def _ask_input(prompt, default="", eof=None):
 def _curieosity(need_model=True) -> Curieosity:
     """need_model=False for commands that only read files and search (no chat model)."""
     cfg = config.load()
+    if cfg.get("_dropped"):
+        # Gemini and OpenRouter aren't offered any more: say so once, and save the setup without them.
+        print(yellow(f"{' and '.join(n.capitalize() if n != 'openrouter' else 'OpenRouter' for n in cfg['_dropped'])} "
+                     "isn't supported any more, so it's been taken out of your setup. ")
+              + dim("Cloud keys are Groq or OpenAI now: curieosity setup adds one."))
+        config.save(cfg)
+        cfg.pop("_dropped", None)
     if need_model and not cfg.get("providers"):
         sys.exit("Curieosity isn't set up yet. Run: curieosity setup")
     if cfg.get("mode") == "cloud":
@@ -382,7 +389,7 @@ def cmd_doctor(a):
     print(bold("Pictures ") + ("OCR: Apple Vision" if _fig.ocr_available() else
                                dim("OCR: off (Mac only: pip install ocrmac)"))
           + " · " + ("vision: " + ", ".join(vis) if vis else
-                     yellow("vision: none — diagrams won't be read (`curieosity setup` with Gemini or Groq)"))
+                     yellow("vision: none — diagrams won't be read (`curieosity setup` with Groq or OpenAI)"))
           + ("" if cfg.get("read_images", True) else dim("  (turned off: read_images false)")))
     print(bold("Web    ") + (config.web_url(cfg) or "off")
           + ("" if not config.web_url(cfg) else "  key=" + ("set" if config.web_key(cfg) else "none")))
@@ -417,7 +424,7 @@ def _show_event(e):
         if e.get("pictures"):
             bad = e.get("pictures_failed") or 0
             print(dim(f"    read {e.get('pictures_read', 0)} of {e['pictures']} pictures")
-                  + (yellow(" — no vision model set up (`curieosity setup` with Gemini or Groq)") if bad and e.get("no_vision")
+                  + (yellow(" — no vision model set up (`curieosity setup` with Groq or OpenAI)") if bad and e.get("no_vision")
                      else yellow(f" — {bad} later (rate limit)") if bad else ""))
     elif k == "figures":
         print(green("  + ") + name + dim(f"  {_n(e['chunks'], 'more passage')} from its pictures"))

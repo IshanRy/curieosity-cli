@@ -378,6 +378,18 @@ cfg["providers"] = [
 config.save(cfg)
 check("config is owner-only (it can hold keys)",
       stat.S_IMODE(os.stat(config.CONFIG_PATH).st_mode) == 0o600)
+_cfg0 = config.load()
+_saved_providers = _cfg0["providers"]
+config.save(dict(_cfg0, providers=_saved_providers + [dict(name="gemini", kind="openai", base_url="https://x", key="k"),
+                                                     dict(name="openrouter", kind="openai", base_url="https://y")]))
+_cfg1 = config.load()
+check("Gemini and OpenRouter are no longer offered, and a saved setup that has them loads without them",
+      "gemini" not in config.PRESETS and "openrouter" not in config.PRESETS
+      and [p["name"] for p in _cfg1["providers"]] == [p["name"] for p in _saved_providers]
+      and _cfg1["_dropped"] == ["gemini", "openrouter"])
+config.save(_cfg1)
+check("…and once saved, they're gone from the file", "_dropped" not in config.load()
+      and "gemini" not in open(config.CONFIG_PATH).read())
 check("config round-trips", config.load()["providers"][1]["embed"] == "emb")
 os.environ["GROQ_API_KEY"] = "env-key"
 check("an environment key wins over the file",

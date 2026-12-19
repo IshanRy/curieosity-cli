@@ -207,7 +207,7 @@ def read_file(path: str, see=None) -> list:
         if path.lower().endswith(".pdf") or path.lower().endswith(IMAGES):
             raise IngestError("No text could be read from this — it's a scan or a picture, and there's no "
                               "OCR here (Mac only: pip install ocrmac) or vision model (`curieosity setup` with "
-                              "Gemini or Groq) to read it.")
+                              "Groq or OpenAI) to read it.")
         raise IngestError("There's no readable text in this file.")
     return chunks
 

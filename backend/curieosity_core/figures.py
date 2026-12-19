@@ -6,8 +6,8 @@ Here it's split by what each job needs:
   scanned pages, photos of notes   Apple's Vision text recognition, on your Mac
                                    (fast, free, offline). Without it (not a Mac, or
                                    the package missing) the vision model reads them.
-  diagrams, graphs, figures        a vision model from your provider chain: Gemini,
-                                   or Groq's vision model. Its description is stored
+  diagrams, graphs, figures        a vision model from your provider chain: Groq's
+                                   or OpenAI's. Its description is stored
                                    as a passage ("p.3 figure: a velocity-time graph…"),
                                    so search, the tutor and quizzes can use it.
 

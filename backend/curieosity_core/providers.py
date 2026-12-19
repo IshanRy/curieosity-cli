@@ -33,10 +33,9 @@ try:                                   # real token counts when tiktoken is inst
 except Exception:  # noqa: BLE001
     _tok = None
 
-# Models that narrate their thinking. Their working must never reach a student.
-# Gemini 2.5 and later think by default too, and on the OpenAI-compatible endpoint their
+# Models that narrate their thinking. Their working must never reach a student, and their
 # thinking comes out of max_tokens: a 700-token budget could all go on thinking.
-_REASONING_HINTS = ("qwen", "gpt-oss", "deepseek-r1", "magistral", "gemma", "gemini", "o1", "o3",
+_REASONING_HINTS = ("qwen", "gpt-oss", "deepseek-r1", "magistral", "gemma", "o1", "o3",
                     "gpt-5")
 
 # Thinking models spend part of max_tokens thinking, even when the thinking is
@@ -448,7 +447,7 @@ class LLM:
     def see(self, data_url: str, system: str, ask: str, max_tokens: int = 900) -> str:
         """What a vision model reads in one picture (a data: URL). Raises NoModel if none can."""
         if not self.can_see():
-            raise NoModel("No vision model is set up (`curieosity setup` with Gemini or Groq adds one).")
+            raise NoModel("No vision model is set up (`curieosity setup` with Groq or OpenAI adds one).")
         out = self._call("vision", "vision", [
             {"role": "system", "content": system},
             {"role": "user", "content": [{"type": "text", "text": ask},
@@ -547,7 +546,7 @@ class LLM:
                 body["response_format"] = {"type": "json_object"}
             if stream is not None:
                 body["stream_options"] = {"include_usage": True}
-            if "gpt-oss" in model or "gemini" in model:
+            if "gpt-oss" in model:
                 # Hiding the thinking does not stop it, or its cost: turn it down.
                 body["reasoning_effort"] = "low"
             if "groq.com" in p.get("base_url", "") and thinks(model):

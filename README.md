@@ -136,7 +136,7 @@ Notes aren't only text, so Curieosity reads the pictures in them too:
   describes each one, and the description becomes a passage tagged with its page ("p.3 figure"), so
   search, the tutor and quizzes can use it.
 
-The vision model is your provider's own: Groq's (`qwen/qwen3.6-27b`) or Gemini's. Change it with
+The vision model is your provider's own: Groq's (`qwen/qwen3.8-27b`) or OpenAI's (`gpt-5-mini`). Change it with
 `curieosity setup --provider groq --vision <model>`. Logos, headers and anything repeated on several pages
 are skipped, as are pictures too small to be a diagram. Each picture is described once, ever (cached by
 its bytes), and if a rate limit gets in the way the text goes in now and the pictures are read on a
@@ -191,9 +191,9 @@ Without fastembed installed, Curieosity uses your provider's embeddings if it ha
 ## Your own keys
 
 ```bash
-export GROQ_API_KEY=...        # or GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY
+export GROQ_API_KEY=...        # or OPENAI_API_KEY
 curieosity setup --provider groq
-curieosity setup --provider gemini --add   # a second provider, tried if the first fails
+curieosity setup --provider openai --add   # a second provider, tried if the first fails
 ```
 
 Keys set in the environment are never written to disk. A key typed into `setup` is stored in `~/.curieosity/config.json`, which only your user can read.
@@ -265,7 +265,7 @@ Rate limits: a wait of up to a minute is sat out with a countdown and the call r
 
 `--quiet` hides even the status line. `--debug` adds the full trace afterwards. With `/steps` on you also get ⚑ notes when something in a turn looked off (`/trace` explains them).
 
-**Free tiers.** Groq's free tier allows each model 100 requests a day and 8,000 tokens a minute; a question takes 3–4 requests and about 8,000 tokens. When one model runs out, Curieosity moves to the provider's other models (Groq has three) before giving up, and a backup provider (`/setup` → Add a backup provider; a free Gemini key works) takes over after that.
+**Free tiers.** Groq's free tier allows each model 100 requests a day and 8,000 tokens a minute; a question takes 3–4 requests and about 8,000 tokens. When one model runs out, Curieosity moves to the provider's other models (Groq has three) before giving up, and a backup provider (`/setup` → Add a backup provider; an OpenAI key, which is paid) takes over after that.
 
 Curieosity's own data is in `~/.curieosity/` (or `$CURIEOSITY_HOME`). The code is in `backend/curieosity_core/`; see its `__init__.py` for the map.
 

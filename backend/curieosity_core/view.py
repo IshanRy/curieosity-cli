@@ -363,7 +363,7 @@ class AddView:
                 got, bad = int(e.get("pictures_read") or 0), int(e.get("pictures_failed") or 0)
                 note = look.fg("dim", f"  · read {got} of {pics} picture{'s' if pics != 1 else ''}")
                 if bad and e.get("no_vision"):
-                    note += look.fg("warn", " (no vision model: `curieosity setup` with Gemini or Groq)")
+                    note += look.fg("warn", " (no vision model: `curieosity setup` with Groq or OpenAI)")
                 elif bad:
                     note += look.fg("warn", " (the rest later: rate limit)")
             self.screen.draw([self._row(look.fg("blue", "+" if k == "added" else "~"), name, n, n, True)

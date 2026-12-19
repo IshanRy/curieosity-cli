@@ -8,8 +8,8 @@ Moved out of backend.py / critic.py (the web app imports these):
 
 New, for running on your own machine:
   config       ~/.curieosity/config.json: local models, your keys, or (later) cloud
-  providers    calling Ollama / llama.cpp / LM Studio / Groq / Gemini / OpenAI /
-               OpenRouter, in a fallback chain, with a per-call trace; and the
+  providers    calling Ollama / llama.cpp / LM Studio / Groq / OpenAI, in a
+               fallback chain, with a per-call trace; and the
                local embedder (fastembed, BGE-small) for search by meaning
   store        SQLite in place of Supabase: notes, chats, quizzes, misconceptions
   ingest       reading pdf/docx/pptx/txt/md/html into passages (the browser's job

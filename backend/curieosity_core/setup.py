@@ -1,7 +1,7 @@
 """`curieosity setup`, the interactive way: arrow keys, one question at a time, nothing to type
 but an API key (or a notebook's name).
 
-    1. which models: Groq / Gemini / OpenAI / OpenRouter / models on this computer
+    1. which models: Groq / OpenAI / models on this computer
     2. the key, typed hidden, checked on the spot; or, for local models, what's running
        and what's downloaded, found by looking
     3. optionally a backup provider, used when the first one fails or is rate-limited
@@ -24,9 +24,7 @@ from .providers import LLM
 # (preset, label, what it is, where to get a key)
 CLOUD = [
     ("groq", "Groq", "free, very fast · tight limits (8,000 tokens a minute): add a backup", "https://console.groq.com/keys"),
-    ("gemini", "Gemini (Google)", "free tier, reads pictures well", "https://aistudio.google.com/apikey"),
     ("openai", "OpenAI", "paid", "https://platform.openai.com/api-keys"),
-    ("openrouter", "OpenRouter", "one key for many models, some free", "https://openrouter.ai/keys"),
 ]
 LOCAL = ("local", "Models on this computer", "private, no key · needs Ollama or LM Studio", "")
 FIRECRAWL_KEYS = "https://www.firecrawl.dev/app/api-keys"
@@ -242,8 +240,8 @@ def _backup(ui, cfg):
     if tight:
         print(ui.dim("  Groq's free tier allows each model 100 requests a day and 8,000 tokens a minute.\n"
                      "  A question takes 3–4 requests, so across Groq's three models that's roughly 75–100\n"
-                     "  questions a day, at about one a minute. A free Gemini key as a backup takes over\n"
-                     "  when Groq runs out."))
+                     "  questions a day, at about one a minute. An OpenAI key as a backup (paid) takes\n"
+                     "  over when Groq runs out."))
     yes = ("Yes, add a backup" + (" (recommended)" if tight else ""),
            "used when the first one fails or hits its free limit")
     no = ("No, that's it", "")

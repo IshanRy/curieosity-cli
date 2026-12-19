@@ -90,7 +90,7 @@ fi
 cat <<'NEXT'
 
 Next:
-  curieosity setup                pick a provider and paste your API key (Groq, Gemini, OpenAI, OpenRouter, or local Ollama)
+  curieosity setup                pick a provider and paste your API key (Groq, OpenAI, or local Ollama)
   curieosity new "Chem paper 2"   make a notebook: a folder in ~/Curieosity you drop your notes into
   curieosity chat                 ask about them
 NEXT

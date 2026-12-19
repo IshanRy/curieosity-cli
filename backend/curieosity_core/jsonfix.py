@@ -238,7 +238,7 @@ def _repair_json(s: str) -> str:
         # outside a string
         if ch == '"':
             in_str = True; out.append(ch); i += 1; continue
-        # AN UNQUOTED KEY. Observed from gemini-3.5-flash-lite in JSON mode,
+        # AN UNQUOTED KEY. Observed from a small flash model in JSON mode,
         # which drops the quotes on a key several times out of ten:
         #
         #     "suggest": { "type": "none", "difficulty": "easy", count: 0 }

@@ -23,7 +23,7 @@ chain, counted locally with tiktoken. The vocabulary ships in the repo
 checks its SHA-256 on load) because tiktoken would otherwise download 3.6 MB on
 every cold start, and a failed download would take the counter with it.
 
-Other providers tokenize differently (Gemini runs its own vocabulary), so each
+Other models tokenize differently (each runs its own vocabulary), so each
 model's REAL prompt_tokens, as the provider reports them after each call, are
 compared with our count and the ratio is learned per model (`learn`). A model
 we have not heard from yet is counted at 1.0.
