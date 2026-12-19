@@ -1,0 +1,43 @@
+# How Curieosity is packaged, so `uv tool install` / `pipx install` / `pip install`
+# give you a `curieosity` command. install.sh is the one-line way to do that.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "curieosity-cli"
+version = "0.3.0"
+description = "Curieosity, the study tutor, in your terminal: your notes, your keys, everything on your machine."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.27,<1",
+    "pdfminer.six>=20231228",   # PDFs: spaces words by position (PDFs that store no spaces)
+    "pypdf>=4,<8",              # PDFs: the fallback reader
+    "cryptography>=41",         # PDFs: opening encrypted ones (most revision-site PDFs are)
+    "python-docx>=1.1,<2",
+    "python-pptx>=1.0,<2",
+    "tiktoken>=0.8.0,<1",       # real token counts; the vocabulary ships in the package
+    "numpy>=1.26",
+    "pypdfium2>=4.30",          # PDFs: the pictures in them, and rendering scanned pages
+    "pillow>=10",               # pictures: sizing, converting, screenshots and photos as notes
+    "ocrmac>=1.0; sys_platform == 'darwin'",   # scanned pages and photos: Apple's own OCR, on the Mac
+]
+
+[project.optional-dependencies]
+# The local embedder (search by meaning, on this machine). An extra, so that a
+# Python it has no build for yet still gets everything else.
+embed = ["fastembed>=0.4,<1"]
+
+[project.scripts]
+curieosity = "curieosity_core.cli:main"
+cu2 = "curieosity_core.cli:main"            # the short way to type it
+
+[tool.setuptools]
+package-dir = { "" = "backend" }
+packages = ["curieosity_core"]
+# Shared with the web app's layout, so they stay top-level modules.
+py-modules = ["prompts", "study_plan", "remediation", "tokens"]
+
+[tool.setuptools.package-data]
+curieosity_core = ["prompts.md", "vendor/tiktoken/*.tiktoken"]

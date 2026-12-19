@@ -1,0 +1,3 @@
+# The dependency list now lives in pyproject.toml. This file is kept so older
+# instructions (`pip install -r requirements-cli.txt`) still work, from the repo folder.
+-e .[embed]
