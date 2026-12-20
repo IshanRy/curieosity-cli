@@ -1,4 +1,4 @@
-## __Curieosity CLI__
+# __Curieosity CLI__
 
 Curieosity, the study tutor, in your terminal. It reads your notes, answers from them (and says when they don't cover something), checks its own answers, remembers what you get wrong, and plans your revision around it. Your notes, your API keys, everything stored on your machine. No account.
 Install
